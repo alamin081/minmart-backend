@@ -1,38 +1,3 @@
-// import {
-//   Controller,
-//   Post,
-//   Body,
-//   Get,
-//   Param,
-//   Delete,
-//   ParseIntPipe,
-// } from '@nestjs/common';
-// import { ProductImagesService } from './product-images.service';
-// import { CreateProductImageDto } from './dto/create-product-image.dto';
-
-// @Controller('product-images')
-// export class ProductImagesController {
-//   constructor(private readonly service: ProductImagesService) {}
-
-//   // // 1️⃣ Upload image
-//   // @Post()
-//   // create(@Body() dto: CreateProductImageDto) {
-//   //   return this.service.create(dto);
-//   // }
-
-//   // 2️⃣ Get product images
-//   @Get(':productId')
-//   findByProduct(@Param('productId', ParseIntPipe) productId: number) {
-//     return this.service.findByProduct(productId);
-//   }
-
-//   // 3️⃣ Delete image
-//   @Delete(':id')
-//   remove(@Param('id', ParseIntPipe) id: number) {
-//     return this.service.remove(id);
-//   }
-// }
-
 import {
   Controller,
   Post,

@@ -6,64 +6,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ProductImage } from './entities/product-image.entity';
-import { CreateProductImageDto } from './dto/create-product-image.dto';
 import { Product } from '../products/entities/product.entity';
-
-// @Injectable()
-// export class ProductImagesService {
-//   constructor(
-//     @InjectRepository(ProductImage)
-//     private readonly imageRepository: Repository<ProductImage>,
-
-//     @InjectRepository(Product)
-//     private readonly productRepository: Repository<Product>,
-//   ) {}
-
-//   // 1️⃣ Upload image
-//   async create(dto: CreateProductImageDto): Promise<ProductImage> {
-//     const product = await this.productRepository.findOne({
-//       where: { id: dto.product_id },
-//     });
-
-//     if (!product) {
-//       throw new NotFoundException('Product not found');
-//     }
-
-//     if (dto.storage_type === 'DB' && !dto.image_data) {
-//       throw new BadRequestException('Image data required for DB storage');
-//     }
-
-//     if (dto.storage_type === 'CLOUD' && !dto.image_url) {
-//       throw new BadRequestException('Image URL required for cloud storage');
-//     }
-
-//     const image = this.imageRepository.create({
-//       ...dto,
-//       product,
-//     });
-
-//     return this.imageRepository.save(image);
-//   }
-
-//   // 2️⃣ Get images by product
-//   async findByProduct(productId: number): Promise<ProductImage[]> {
-//     return this.imageRepository.find({
-//       where: { product_id: productId },
-//       order: { created_at: 'DESC' },
-//     });
-//   }
-
-//   // 3️⃣ Delete image
-//   async remove(id: number): Promise<void> {
-//     const image = await this.imageRepository.findOne({ where: { id } });
-
-//     if (!image) {
-//       throw new NotFoundException('Image not found');
-//     }
-
-//     await this.imageRepository.remove(image);
-//   }
-// }
 
 @Injectable()
 export class ProductImagesService {
@@ -73,14 +16,26 @@ export class ProductImagesService {
 
     @InjectRepository(Product)
     private readonly productRepository: Repository<Product>,
-  ) {}
+  ) {
+    // 👇 Console log to check storage mode on service initialization
+    const storage = process.env.IMAGE_STORAGE;
+    const useCloud = storage === 'CLOUD';
 
-  // 1️⃣ Upload image (Cloud only)
+    console.log('==============================');
+    console.log('IMAGE_STORAGE:', storage);
+    console.log('useCloud:', useCloud);
+    console.log('==============================');
+  }
+
+  // ===============================
+  // 1️⃣ Upload Product Image
+  // DB first → Cloud later
+  // ===============================
   async uploadImage(
     productId: number,
     file: Express.Multer.File,
   ): Promise<ProductImage> {
-    // 1. Product validation
+    // 1. Validate product
     const product = await this.productRepository.findOne({
       where: { id: productId },
     });
@@ -89,24 +44,40 @@ export class ProductImagesService {
       throw new NotFoundException('Product not found');
     }
 
+    // 2. Validate file
     if (!file) {
       throw new BadRequestException('Image file is required');
     }
 
-    // 2. Upload to cloud (example placeholder)
-    const uploadedImageUrl = await this.uploadToCloud(file);
+    // 3. Decide storage strategy
+    const useCloud = process.env.IMAGE_STORAGE === 'CLOUD';
 
-    // 3. Save metadata only
-    const image = this.imageRepository.create({
-      product,
-      image_url: uploadedImageUrl,
-      mime_type: file.mimetype,
-    });
+    let image: ProductImage;
+
+    if (useCloud) {
+      // ☁️ CLOUD STORAGE (future)
+      const imageUrl = await this.uploadToCloud(file);
+
+      image = this.imageRepository.create({
+        product,
+        image_url: imageUrl,
+        mime_type: file.mimetype,
+      });
+    } else {
+      // 🗄️ DATABASE STORAGE (current)
+      image = this.imageRepository.create({
+        product,
+        image_data: file.buffer, // 🔥 actual image saved in DB
+        mime_type: file.mimetype,
+      });
+    }
 
     return this.imageRepository.save(image);
   }
 
-  // 2️⃣ Get images by product
+  // ===============================
+  // 2️⃣ Get All Images of a Product
+  // ===============================
   async findByProduct(productId: number): Promise<ProductImage[]> {
     return this.imageRepository.find({
       where: {
@@ -116,7 +87,9 @@ export class ProductImagesService {
     });
   }
 
-  // 3️⃣ Delete image
+  // ===============================
+  // 3️⃣ Delete Image
+  // ===============================
   async remove(id: number): Promise<void> {
     const image = await this.imageRepository.findOne({
       where: { id },
@@ -126,16 +99,25 @@ export class ProductImagesService {
       throw new NotFoundException('Image not found');
     }
 
-    // optional: delete from cloud here
+    // Optional: cloud cleanup
+    if (image.image_url) {
+      await this.deleteFromCloud(image.image_url);
+    }
 
     await this.imageRepository.remove(image);
   }
 
-  // 🔒 Cloud upload abstraction
+  // ===============================
+  // ☁️ Cloud Upload (Placeholder)
+  // ===============================
   private async uploadToCloud(file: Express.Multer.File): Promise<string> {
-    // Example (Cloudinary / S3)
-    // return cloudinary.upload(file.path).secure_url;
-
     return `https://cdn.minmart.com/products/${Date.now()}-${file.originalname}`;
+  }
+
+  // ===============================
+  // ☁️ Cloud Delete (Optional)
+  // ===============================
+  private async deleteFromCloud(imageUrl: string): Promise<void> {
+    return;
   }
 }
