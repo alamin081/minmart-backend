@@ -4,6 +4,7 @@ import {
   PrimaryGeneratedColumn,
   ManyToOne,
   UpdateDateColumn,
+  JoinColumn,
 } from 'typeorm';
 import { Product } from '../../products/entities/product.entity';
 
@@ -12,8 +13,12 @@ export class Inventory {
   @PrimaryGeneratedColumn()
   id: number;
 
-  @Column()
-  product_id: number;
+  @ManyToOne(() => Product, (product) => product.inventory, {
+    onDelete: 'CASCADE',
+    nullable: false,
+  })
+  @JoinColumn({ name: 'product_id' }) // ⭐ একমাত্র FK
+  product: Product;
 
   @Column()
   store_id: number;
@@ -29,9 +34,4 @@ export class Inventory {
 
   @UpdateDateColumn()
   updated_at: Date;
-
-  @ManyToOne(() => Product, (product) => product.inventory, {
-    onDelete: 'CASCADE',
-  })
-  product: Product;
 }

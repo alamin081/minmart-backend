@@ -21,20 +21,20 @@ src/
 MinMart Backend API is a RESTful backend service for managing products, inventory, orders, and customers for an e-commerce platform.
 Built to support admin, customer, and guest checkout workflows with scalable inventory control.
 
-🚀 Tech Stack (Example)
+🚀 Tech Stack
 
 Backend: NestJS
 
-Database: PostgreSQL / MySQL
+Database: PostgreSQL
 
 ORM: TypeORM
 
-Auth: JWT (Optional)
+Auth: JWT
 
-Storage: Local / Cloud (S3, Cloudinary – optional)
+Storage: Local / Cloud (not implimented yet)
 
 📌 Base URL
-http://localhost:3000
+http://localhost:4000
 
 1️⃣ Product APIs (Core Entity)
 Title Method Route Description
