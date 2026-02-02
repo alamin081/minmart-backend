@@ -25,7 +25,7 @@ import { InventoryModule } from './inventory/inventory.module';
         port: 5432,
         username: 'postgres',
         password: 'alamin',
-        database: 'laundry',
+        database: 'MIN_MART',
       }),
     }),
 
