@@ -17,7 +17,7 @@ Built to support admin, customer, and guest checkout workflows with scalable inv
 
 ## 📌 Base URL
 
----
+## http://localhost:3000
 
 ## 1️⃣ Product APIs (Core Entity)
 
