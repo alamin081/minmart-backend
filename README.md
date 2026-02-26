@@ -1,100 +1,102 @@
-src/
-├── auth/ # User authentication
-├── products/ # Product core module
-│ ├── dto/ # Create/update DTOs
-│ ├── entities/ # Product entity
-│ ├── products.controller.ts
-│ ├── products.service.ts
-├── product-images/ # Image module
-│ ├── dto/
-│ ├── entities/
-│ ├── product-images.controller.ts
-│ ├── product-images.service.ts
-├── inventory/ # Inventory module
-│ ├── dto/
-│ ├── entities/
-│ ├── inventory.controller.ts
-│ ├── inventory.service.ts
+# 🛒 MinMart Backend API
 
-🛒 MinMart Backend API
-
-MinMart Backend API is a RESTful backend service for managing products, inventory, orders, and customers for an e-commerce platform.
+MinMart Backend API is a RESTful backend service for managing products, inventory, orders, and customers for an e-commerce platform.  
 Built to support admin, customer, and guest checkout workflows with scalable inventory control.
 
-🚀 Tech Stack
+---
 
-Backend: NestJS
+## 🚀 Tech Stack
 
-Database: PostgreSQL
+- **Backend:** NestJS
+- **Database:** PostgreSQL
+- **ORM:** TypeORM
+- **Auth:** JWT
+- **Storage:** Local / Cloud (not implemented yet)
 
-ORM: TypeORM
+---
 
-Auth: JWT
+## 📌 Base URL
 
-Storage: Local / Cloud (not implimented yet)
+---
 
-📌 Base URL
-http://localhost:4000
+## 1️⃣ Product APIs (Core Entity)
 
-1️⃣ Product APIs (Core Entity)
-Title Method Route Description
-Create Product POST /products Admin creates a new product
-Get All Products GET /products View all products (Admin / Customer)
-Get Single Product GET /products/:id Get product details with images & inventory
-Update Product PATCH /products/:id Admin updates product info
-Delete Product DELETE /products/:id Delete product (cascade delete inventory & images)
-2️⃣ Product Image APIs
-Title Method Route Description
-Upload Product Image POST /product-images Upload image (DB or Cloud)
-Get Product Images GET /product-images/:productId Get all images of a product
-Delete Product Image DELETE /product-images/:id Delete a product image
+| Title              | Method | Route         | Description                                        |
+| ------------------ | ------ | ------------- | -------------------------------------------------- |
+| Create Product     | POST   | /products     | Admin creates a new product                        |
+| Get All Products   | GET    | /products     | View all products (Admin / Customer)               |
+| Get Single Product | GET    | /products/:id | Get product details with images & inventory        |
+| Update Product     | PATCH  | /products/:id | Admin updates product info                         |
+| Delete Product     | DELETE | /products/:id | Delete product (cascade delete inventory & images) |
 
-📌 Notes
+---
 
-Supports multiple images per product
+## 2️⃣ Product Image APIs
 
-One image can be marked as primary
+| Title                | Method | Route                      | Description                 |
+| -------------------- | ------ | -------------------------- | --------------------------- |
+| Upload Product Image | POST   | /product-images            | Upload image (DB or Cloud)  |
+| Get Product Images   | GET    | /product-images/:productId | Get all images of a product |
+| Delete Product Image | DELETE | /product-images/:id        | Delete a product image      |
 
-3️⃣ Inventory APIs (Stock Management)
-Title Method Route Description
-Add Inventory POST /inventory Add stock for a product
-Get Inventory by Product GET /inventory/product/:id Get stock entries for a product
-Update Inventory PATCH /inventory/:id Update stock / reserved stock / status
-Reserve Stock POST /inventory/reserve/:id Reserve stock during order placement
+**Notes:**
 
-📌 Inventory Fields
+- Supports multiple images per product
+- One image can be marked as primary
 
-stock
+---
 
-reserved_stock
+## 3️⃣ Inventory APIs (Stock Management)
 
-status (AVAILABLE / OUT_OF_STOCK)
+| Title                    | Method | Route                  | Description                            |
+| ------------------------ | ------ | ---------------------- | -------------------------------------- |
+| Add Inventory            | POST   | /inventory             | Add stock for a product                |
+| Get Inventory by Product | GET    | /inventory/product/:id | Get stock entries for a product        |
+| Update Inventory         | PATCH  | /inventory/:id         | Update stock / reserved stock / status |
+| Reserve Stock            | POST   | /inventory/reserve/:id | Reserve stock during order placement   |
 
-4️⃣ Customer APIs (Optional – Logged-in Users)
-Title Method Route Description
-Create Customer POST /customers Register a new customer
-Get Customer GET /customers/:id Get customer information
-Update Customer PATCH /customers/:id Update customer details
-Delete Customer DELETE /customers/:id Delete a customer account
-5️⃣ Order APIs
-Title Method Route Description
-Create Order POST /orders Create order (guest or logged-in)
-Get All Orders GET /orders Admin view of all orders
-Get Orders by Customer GET /orders/customer/:id Get orders of a customer
+**Inventory Fields:**
 
-📌 Order Supports
+- `stock`
+- `reserved_stock`
+- `status` (AVAILABLE / OUT_OF_STOCK)
 
-Guest checkout
+---
 
-Logged-in customer orders
+## 4️⃣ Customer APIs (Optional – Logged-in Users)
 
-Multiple products per order
+| Title           | Method | Route          | Description               |
+| --------------- | ------ | -------------- | ------------------------- |
+| Create Customer | POST   | /customers     | Register a new customer   |
+| Get Customer    | GET    | /customers/:id | Get customer information  |
+| Update Customer | PATCH  | /customers/:id | Update customer details   |
+| Delete Customer | DELETE | /customers/:id | Delete a customer account |
 
-6️⃣ Advanced / Future APIs (Next Phase)
-Title Method Route Description
-Add Order Items POST /order-items Add products & quantity to order
-Get Order Items GET /order-items/:orderId List all items in an order
-Check Available Stock GET /inventory/available/:productId Check stock before checkout
-Search / Filter Products GET /products?category=&minPrice=&tag= Product filtering & search
-Payment Processing POST /payments Process payment
-Payment Status GET /payments/:orderId Get payment status
+---
+
+## 5️⃣ Order APIs
+
+| Title                  | Method | Route                | Description                       |
+| ---------------------- | ------ | -------------------- | --------------------------------- |
+| Create Order           | POST   | /orders              | Create order (guest or logged-in) |
+| Get All Orders         | GET    | /orders              | Admin view of all orders          |
+| Get Orders by Customer | GET    | /orders/customer/:id | Get orders of a customer          |
+
+**Order Supports:**
+
+- Guest checkout
+- Logged-in customer orders
+- Multiple products per order
+
+---
+
+## 6️⃣ Advanced / Future APIs (Next Phase)
+
+| Title                    | Method | Route                              | Description                      |
+| ------------------------ | ------ | ---------------------------------- | -------------------------------- |
+| Add Order Items          | POST   | /order-items                       | Add products & quantity to order |
+| Get Order Items          | GET    | /order-items/:orderId              | List all items in an order       |
+| Check Available Stock    | GET    | /inventory/available/:productId    | Check stock before checkout      |
+| Search / Filter Products | GET    | /products?category=&minPrice=&tag= | Product filtering & search       |
+| Payment Processing       | POST   | /payments                          | Process payment                  |
+| Payment Status           | GET    | /payments/:orderId                 | Get payment status               |
