@@ -1,46 +1,73 @@
 import {
-  Body,
   Controller,
   Get,
-  Param,
   Post,
-  Req,
-  UnauthorizedException,
+  Patch,
+  Body,
+  Param,
+  Query,
+  ParseIntPipe,
+  UseGuards,
 } from '@nestjs/common';
-import { CreateOrderDto } from './dto/create-order.dto';
-import { Order } from './order.entity';
 import { OrdersService } from './orders.service';
+import { CreateOrderDto } from './dto/create-order.dto';
+import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { Roles } from '../common/decorators/roles.decorator';
+import { RolesGuard } from '../common/guards/roles.guard';
+import { Role } from '../common/enums/role.enum';
+import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
+import { OrderStatus } from '../common/enums/order-status.enum';
 
 @Controller('orders')
 export class OrdersController {
   constructor(private readonly ordersService: OrdersService) {}
 
-  // Create order
   @Post()
-  async create(
-    @Body() createOrderDto: CreateOrderDto,
-    @Req() req,
-  ): Promise<Order> {
-    // যদি customerId না থাকে কিন্তু ইউজার লগইন থাকে
-    if (!createOrderDto.customerId && req.user) {
-      createOrderDto.customerId = req.user.id; // JWT থেকে ইউজারের ID
-    }
-
-    // Optional: যদি কাস্টমার না থাকে, লগইন চেক করতে পারো
-    // if (!createOrderDto.customerId) throw new UnauthorizedException('Login required to place order');
-
-    return await this.ordersService.create(createOrderDto);
+  create(
+    @CurrentUser('sub') userId: number,
+    @Body() dto: CreateOrderDto,
+  ) {
+    return this.ordersService.create(userId, dto);
   }
 
-  // Fetch all orders
   @Get()
-  async findAll(): Promise<Order[]> {
-    return await this.ordersService.findAll();
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN, Role.MANAGER)
+  findAll(@Query() query: PaginationQueryDto & { status?: OrderStatus }) {
+    return this.ordersService.findAll(query);
   }
 
-  // Fetch single order by id
+  @Get('my')
+  findMyOrders(
+    @CurrentUser('sub') userId: number,
+    @Query() query: PaginationQueryDto,
+  ) {
+    return this.ordersService.findByUser(userId, query);
+  }
+
   @Get(':id')
-  async findOne(@Param('id') id: string): Promise<Order | null> {
-    return await this.ordersService.findOne(Number(id));
+  findOne(@Param('id', ParseIntPipe) id: number) {
+    return this.ordersService.findOne(id);
+  }
+
+  @Patch(':id/status')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN, Role.MANAGER)
+  updateStatus(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateOrderStatusDto,
+    @CurrentUser('sub') userId: number,
+  ) {
+    return this.ordersService.updateStatus(id, dto, userId);
+  }
+
+  @Post(':id/cancel')
+  cancelOrder(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('sub') userId: number,
+    @Body('reason') reason?: string,
+  ) {
+    return this.ordersService.cancel(id, userId, reason);
   }
 }

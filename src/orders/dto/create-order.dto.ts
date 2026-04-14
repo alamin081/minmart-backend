@@ -1,49 +1,64 @@
 import {
-  IsInt,
   IsNotEmpty,
-  IsNumber,
-  IsOptional,
   IsString,
+  IsOptional,
+  IsArray,
+  ValidateNested,
+  IsNumber,
+  Min,
+  MaxLength,
+  ArrayMinSize,
 } from 'class-validator';
+import { Type } from 'class-transformer';
+
+export class OrderItemDto {
+  @IsNotEmpty()
+  @Type(() => Number)
+  @IsNumber()
+  product_id: number;
+
+  @IsNotEmpty()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  quantity: number;
+}
 
 export class CreateOrderDto {
   @IsNotEmpty()
-  @IsString()
-  service: string;
+  @IsArray()
+  @ArrayMinSize(1, { message: 'Order must have at least one item' })
+  @ValidateNested({ each: true })
+  @Type(() => OrderItemDto)
+  items: OrderItemDto[];
 
   @IsNotEmpty()
   @IsString()
-  date: string;
+  @MaxLength(500)
+  shipping_address: string;
 
   @IsNotEmpty()
   @IsString()
-  time: string;
+  @MaxLength(20)
+  shipping_phone: string;
 
   @IsOptional()
   @IsString()
-  address?: string;
+  @MaxLength(150)
+  shipping_email?: string;
 
   @IsOptional()
   @IsString()
-  instructions?: string;
+  @MaxLength(50)
+  payment_method?: string;
 
   @IsOptional()
   @IsString()
-  phone?: string;
+  @MaxLength(50)
+  coupon_code?: string;
 
   @IsOptional()
   @IsString()
-  email?: string;
-
-  @IsOptional()
-  @IsString()
-  paymentMethod?: string;
-
-  @IsOptional()
-  @IsNumber()
-  totalAmount?: number;
-
-  @IsOptional()
-  @IsInt()
-  customerId?: number; // লগইন থাকলে কাস্টমার লিঙ্ক করার জন্য
+  @MaxLength(500)
+  notes?: string;
 }

@@ -5,6 +5,7 @@ import {
   ManyToOne,
   UpdateDateColumn,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { Product } from '../../products/entities/product.entity';
 
@@ -13,24 +14,31 @@ export class Inventory {
   @PrimaryGeneratedColumn()
   id: number;
 
+  @Index()
   @ManyToOne(() => Product, (product) => product.inventory, {
     onDelete: 'CASCADE',
     nullable: false,
   })
-  @JoinColumn({ name: 'product_id' }) // ⭐ একমাত্র FK
+  @JoinColumn({ name: 'product_id' })
   product: Product;
 
-  @Column()
+  @Column({ default: 1 })
   store_id: number;
 
-  @Column()
+  @Column({ type: 'int', default: 0 })
   stock: number;
 
-  @Column({ default: 0 })
+  @Column({ type: 'int', default: 0 })
   reserved_stock: number;
 
-  @Column({ default: 'IN_STOCK' })
+  @Column({ type: 'int', default: 10 })
+  low_stock_threshold: number;
+
+  @Column({ type: 'varchar', length: 20, default: 'IN_STOCK' })
   status: string;
+
+  @Column({ type: 'int', default: 0, unsigned: true })
+  version: number;
 
   @UpdateDateColumn()
   updated_at: Date;

@@ -5,57 +5,74 @@ import { MailerService } from '@nestjs-modules/mailer';
 export class EmailService {
   constructor(private readonly mailer: MailerService) {}
 
-  // Welcome email with services info and optional PDF attachment
-  async sendWelcomeEmail(to: string, name?: string, pdfPath?: string) {
-    const subject = 'Welcome to Our Laundry!';
-    const text =
-      `Hi${name ? ' ' + name : ''},\n` +
-      `Thanks for joining our laundry service. We’re happy to have you as a member!\n\n` +
-      `Here’s what we offer:\n` +
-      `- Laundry by Kg: Bulk laundry handled efficiently.\n` +
-      `- Premium Laundry: Special care for delicate garments.\n` +
-      `- Steam Ironing: Wrinkle-free finishing for all clothes.\n` +
-      `- Dry-Cleaning Services\n` +
-      `- Home & Upholstery Cleaning (Sofa & Carpet)\n` +
-      `- Footwear & Accessories Care (Shoes & Bags)\n\n` +
-      `— Team`;
-
+  async sendWelcomeEmail(to: string, name?: string) {
+    const subject = '🎉 Welcome to MinMart!';
     const html =
       `<h2>Hi${name ? ' ' + name : ''}, 👋</h2>` +
-      `<p>Thanks for joining our laundry service. We’re happy to have you as a member!</p>` +
-      `<h3>Our Services:</h3>` +
+      `<p>Thanks for joining <strong>MinMart</strong>! We're excited to have you.</p>` +
+      `<h3>What you can do:</h3>` +
       `<ul>` +
-      `<li><strong>Laundry by Kg:</strong> Bulk laundry handled efficiently.</li>` +
-      `<li><strong>Premium Laundry:</strong> Special care for delicate garments.</li>` +
-      `<li><strong>Steam Ironing:</strong> Wrinkle-free finishing for all clothes.</li>` +
-      `<li><strong>Dry-Cleaning Services</strong></li>` +
-      `<li><strong>Home & Upholstery Cleaning:</strong> Sofa & Carpet deep cleaning.</li>` +
-      `<li><strong>Footwear & Accessories Care:</strong> Shoes & Bags professional cleaning.</li>` +
+      `<li>Browse thousands of products</li>` +
+      `<li>Track your orders in real-time</li>` +
+      `<li>Get exclusive deals and discounts</li>` +
       `</ul>` +
-      `<p>— Team</p>`;
+      `<p>Happy shopping! 🛒</p>` +
+      `<p>— The MinMart Team</p>`;
 
-    const mailOptions: any = { to, subject, text, html };
-
-    // Attach PDF if path is provided
-    if (pdfPath) {
-      mailOptions.attachments = [
-        {
-          filename: 'Laundry_Services.pdf',
-          path: pdfPath,
-          contentType: 'application/pdf',
-        },
-      ];
-    }
-
-    await this.mailer.sendMail(mailOptions);
+    await this.mailer.sendMail({ to, subject, html });
   }
 
-  // (অপশনাল) লগইন নোটিফিকেশন
+  async sendPasswordResetEmail(to: string, name?: string, resetUrl?: string) {
+    const subject = '🔐 MinMart - Password Reset Request';
+    const html =
+      `<h2>Hi${name ? ' ' + name : ''},</h2>` +
+      `<p>You requested a password reset. Click the link below to reset your password:</p>` +
+      `<p><a href="${resetUrl}" style="display:inline-block;padding:12px 24px;background:#4F46E5;color:white;text-decoration:none;border-radius:8px;">Reset Password</a></p>` +
+      `<p>This link expires in 30 minutes.</p>` +
+      `<p>If you didn't request this, please ignore this email.</p>` +
+      `<p>— The MinMart Team</p>`;
+
+    await this.mailer.sendMail({ to, subject, html });
+  }
+
+  async sendOrderConfirmationEmail(to: string, name: string, orderNumber: string, total: number) {
+    const subject = `✅ MinMart - Order ${orderNumber} Confirmed`;
+    const html =
+      `<h2>Hi ${name},</h2>` +
+      `<p>Your order <strong>#${orderNumber}</strong> has been confirmed!</p>` +
+      `<p><strong>Total:</strong> ৳${total.toFixed(2)}</p>` +
+      `<p>We'll notify you when your order is on its way.</p>` +
+      `<p>— The MinMart Team</p>`;
+
+    await this.mailer.sendMail({ to, subject, html });
+  }
+
+  async sendPaymentSuccessEmail(to: string, name: string, orderNumber: string, amount: number) {
+    const subject = `💳 MinMart - Payment Received for Order ${orderNumber}`;
+    const html =
+      `<h2>Hi ${name},</h2>` +
+      `<p>We've received your payment of <strong>৳${amount.toFixed(2)}</strong> for order <strong>#${orderNumber}</strong>.</p>` +
+      `<p>Your order is now being processed.</p>` +
+      `<p>— The MinMart Team</p>`;
+
+    await this.mailer.sendMail({ to, subject, html });
+  }
+
+  async sendDeliveryUpdateEmail(to: string, name: string, orderNumber: string, status: string) {
+    const subject = `🚚 MinMart - Order ${orderNumber} Update`;
+    const html =
+      `<h2>Hi ${name},</h2>` +
+      `<p>Your order <strong>#${orderNumber}</strong> status has been updated to: <strong>${status}</strong></p>` +
+      `<p>— The MinMart Team</p>`;
+
+    await this.mailer.sendMail({ to, subject, html });
+  }
+
   async sendLoginNotice(to: string, name?: string) {
     await this.mailer.sendMail({
       to,
-      subject: 'Login Successful',
-      text: `Hello${name ? ' ' + name : ''}, you’ve just logged in to your laundry account.`,
+      subject: '🔔 MinMart - New Login Detected',
+      html: `<p>Hello${name ? ' ' + name : ''}, you've just logged in to your MinMart account.</p>`,
     });
   }
 }

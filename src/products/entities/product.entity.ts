@@ -5,8 +5,10 @@ import {
   OneToMany,
   CreateDateColumn,
   UpdateDateColumn,
+  DeleteDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { ProductImage } from '../../product-images/entities/product-image.entity';
 import { Inventory } from '../../inventory/entities/inventory.entity';
@@ -17,35 +19,42 @@ export class Product {
   @PrimaryGeneratedColumn()
   id: number;
 
-  @Column()
+  @Index()
+  @Column({ type: 'varchar', length: 255 })
   name: string;
 
-  @Column({ nullable: true })
+  @Column({ type: 'text', nullable: true })
   description: string;
 
-  @Column('decimal')
+  @Column('decimal', { precision: 10, scale: 2 })
   price: number;
 
-  @Column('decimal', { nullable: true })
+  @Column('decimal', { precision: 10, scale: 2, nullable: true })
   discount_price: number;
 
-  @Column()
+  @Column({ type: 'varchar', length: 100, unique: true })
   sku: string;
 
-  // ❌ remove this
-  // @Column()
-  // category_id: number;
-
-  // ✅ ADD THIS (RELATION)
-  @ManyToOne(() => Category, (category) => category.products)
+  @Index()
+  @ManyToOne(() => Category, (category) => category.products, { nullable: true })
   @JoinColumn({ name: 'category_id' })
   category: Category;
 
-  @Column('decimal', { nullable: true })
+  @Column('decimal', { precision: 8, scale: 2, nullable: true })
   weight: number;
 
-  @Column({ default: 'ACTIVE' })
+  @Column({ type: 'varchar', length: 20, default: 'ACTIVE' })
+  @Index()
   status: string;
+
+  @Column({ type: 'boolean', default: false })
+  is_featured: boolean;
+
+  @Column('decimal', { precision: 3, scale: 2, default: 0 })
+  average_rating: number;
+
+  @Column({ type: 'int', default: 0 })
+  total_reviews: number;
 
   @CreateDateColumn()
   created_at: Date;
@@ -53,12 +62,13 @@ export class Product {
   @UpdateDateColumn()
   updated_at: Date;
 
+  @DeleteDateColumn({ nullable: true })
+  deleted_at: Date;
+
   // Relations
   @OneToMany(() => ProductImage, (image) => image.product, { cascade: true })
   images: ProductImage[];
 
-  @OneToMany(() => Inventory, (inventory) => inventory.product, {
-    cascade: true,
-  })
+  @OneToMany(() => Inventory, (inventory) => inventory.product, { cascade: true })
   inventory: Inventory[];
 }

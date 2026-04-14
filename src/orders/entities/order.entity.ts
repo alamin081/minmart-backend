@@ -1,0 +1,86 @@
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  ManyToOne,
+  OneToMany,
+  OneToOne,
+  JoinColumn,
+  CreateDateColumn,
+  UpdateDateColumn,
+  Index,
+} from 'typeorm';
+import { User } from '../../users/entities/user.entity';
+import { OrderItem } from './order-item.entity';
+import { OrderStatusHistory } from './order-status-history.entity';
+import { OrderStatus } from '../../common/enums/order-status.enum';
+
+@Entity('orders')
+export class Order {
+  @PrimaryGeneratedColumn()
+  id: number;
+
+  @Index({ unique: true })
+  @Column({ type: 'varchar', length: 50, unique: true })
+  order_number: string;
+
+  @Index()
+  @ManyToOne(() => User, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'user_id' })
+  user: User;
+
+  @Index()
+  @Column({ type: 'enum', enum: OrderStatus, default: OrderStatus.PENDING })
+  status: OrderStatus;
+
+  // Financial
+  @Column('decimal', { precision: 12, scale: 2, default: 0 })
+  total_amount: number;
+
+  @Column('decimal', { precision: 12, scale: 2, default: 0 })
+  discount_amount: number;
+
+  @Column('decimal', { precision: 12, scale: 2, default: 0 })
+  delivery_charge: number;
+
+  @Column('decimal', { precision: 12, scale: 2, default: 0 })
+  final_amount: number;
+
+  // Shipping
+  @Column({ type: 'varchar', length: 500 })
+  shipping_address: string;
+
+  @Column({ type: 'varchar', length: 20 })
+  shipping_phone: string;
+
+  @Column({ type: 'varchar', length: 150, nullable: true })
+  shipping_email: string;
+
+  // Payment
+  @Column({ type: 'varchar', length: 50, default: 'COD' })
+  payment_method: string;
+
+  // Coupon
+  @Column({ type: 'varchar', length: 50, nullable: true })
+  coupon_code: string;
+
+  // Notes
+  @Column({ type: 'text', nullable: true })
+  notes: string;
+
+  @Column({ type: 'text', nullable: true })
+  cancelled_reason: string;
+
+  // Relations
+  @OneToMany(() => OrderItem, (item) => item.order, { cascade: true, eager: true })
+  items: OrderItem[];
+
+  @OneToMany(() => OrderStatusHistory, (history) => history.order, { cascade: true })
+  status_history: OrderStatusHistory[];
+
+  @CreateDateColumn()
+  created_at: Date;
+
+  @UpdateDateColumn()
+  updated_at: Date;
+}
