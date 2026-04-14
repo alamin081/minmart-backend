@@ -1,8 +1,3 @@
-// import { Controller } from '@nestjs/common';
-
-// @Controller('inventory')
-// export class InventoryController {}
-
 import {
   Controller,
   Post,
@@ -11,28 +6,31 @@ import {
   Param,
   Patch,
   ParseIntPipe,
+  UseGuards,
 } from '@nestjs/common';
 import { InventoryService } from './inventory.service';
 import { CreateInventoryDto } from './dto/create-inventory.dto';
 import { UpdateInventoryDto } from './dto/update-inventory.dto';
+import { RolesGuard } from '../common/guards/roles.guard';
+import { Roles } from '../common/decorators/roles.decorator';
+import { Role } from '../common/enums/role.enum';
 
 @Controller('inventory')
+@UseGuards(RolesGuard)
+@Roles(Role.ADMIN, Role.MANAGER)
 export class InventoryController {
   constructor(private readonly service: InventoryService) {}
 
-  // 1️⃣ Add inventory
   @Post()
   create(@Body() dto: CreateInventoryDto) {
     return this.service.create(dto);
   }
 
-  // 2️⃣ Get inventory by product
   @Get('product/:id')
   findByProduct(@Param('id', ParseIntPipe) id: number) {
     return this.service.findByProduct(id);
   }
 
-  // 3️⃣ Update inventory
   @Patch(':id')
   update(
     @Param('id', ParseIntPipe) id: number,

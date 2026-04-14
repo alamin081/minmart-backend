@@ -4,8 +4,9 @@ import {
   BadRequestException,
   Logger,
 } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import { Repository, DataSource } from 'typeorm';
+import * as SSLCommerzPayment from 'sslcommerz-lts';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Payment } from './entities/payment.entity';
@@ -24,6 +25,7 @@ export class PaymentsService {
     private readonly orderRepo: Repository<Order>,
     private readonly configService: ConfigService,
     private readonly eventEmitter: EventEmitter2,
+    @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
   /**
@@ -87,32 +89,31 @@ export class PaymentsService {
       product_profile: 'general',
     };
 
-    // In sandbox mode, return mock gateway URL
-    const isSandbox = this.configService.get('SSLCOMMERZ_IS_SANDBOX') === 'true';
+    const storeId = this.configService.get<string>('SSLCOMMERZ_STORE_ID');
+    const storePassword = this.configService.get<string>('SSLCOMMERZ_STORE_PASSWORD');
+    const isLive = this.configService.get<string>('SSLCOMMERZ_IS_LIVE') === 'true';
 
-    if (isSandbox) {
-      // Simulate SSLCommerz response
-      payment.gateway_url = `https://sandbox.sslcommerz.com/gwprocess/v4/gw.php?Q=pay&SESSIONKEY=${transactionId}`;
-      payment.gateway_response = { sessionkey: transactionId, status: 'SUCCESS' };
-      await this.paymentRepo.save(payment);
+    try {
+      const sslcz = new SSLCommerzPayment(storeId, storePassword, isLive);
+      const apiResponse = await sslcz.init(sslData);
 
-      return {
-        message: 'Payment initiated (sandbox mode)',
-        payment_url: payment.gateway_url,
-        transaction_id: transactionId,
-      };
+      if (apiResponse?.GatewayPageURL) {
+        payment.gateway_url = apiResponse.GatewayPageURL;
+        payment.gateway_response = apiResponse;
+        await this.paymentRepo.save(payment);
+
+        return {
+          message: 'Payment initiated',
+          payment_url: payment.gateway_url,
+          transaction_id: transactionId,
+        };
+      } else {
+        throw new BadRequestException('Failed to initiate payment gateway');
+      }
+    } catch (error) {
+      this.logger.error(`SSLCommerz init failed: ${error.message}`, error.stack);
+      throw new BadRequestException('Failed to process payment initiation');
     }
-
-    // TODO: Actual SSLCommerz API call for production
-    // const SSLCommerzPayment = require('sslcommerz-lts');
-    // const sslcz = new SSLCommerzPayment(storeId, storePassword, isSandbox);
-    // const apiResponse = await sslcz.init(sslData);
-
-    return {
-      message: 'Payment initiated',
-      payment_url: payment.gateway_url,
-      transaction_id: transactionId,
-    };
   }
 
   /**
@@ -121,41 +122,56 @@ export class PaymentsService {
   async handleSuccess(body: any) {
     const { tran_id, val_id, amount, status: gatewayStatus } = body;
 
-    const payment = await this.paymentRepo.findOne({
-      where: { transaction_id: tran_id },
-      relations: ['order'],
-    });
+    const queryRunner = this.dataSource.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
 
-    if (!payment) {
-      this.logger.warn(`Payment not found for transaction: ${tran_id}`);
-      throw new NotFoundException('Payment not found');
+    try {
+      const payment = await queryRunner.manager.findOne(Payment, {
+        where: { transaction_id: tran_id },
+        relations: ['order'],
+      });
+
+      if (!payment) {
+        this.logger.warn(`Payment not found for transaction: ${tran_id}`);
+        throw new NotFoundException('Payment not found');
+      }
+
+      // Idempotent: skip if already processed
+      if (payment.status === PaymentStatus.SUCCESS) {
+        await queryRunner.rollbackTransaction();
+        return { message: 'Payment already processed' };
+      }
+
+      payment.status = PaymentStatus.SUCCESS;
+      payment.paid_at = new Date();
+      payment.gateway_response = body;
+      await queryRunner.manager.save(Payment, payment);
+
+      // Update order status to CONFIRMED
+      const order = payment.order;
+      order.status = OrderStatus.CONFIRMED;
+      await queryRunner.manager.save(Order, order);
+
+      await queryRunner.commitTransaction();
+
+      this.eventEmitter.emit('payment.success', {
+        orderId: order.id,
+        orderNumber: order.order_number,
+        transactionId: tran_id,
+        amount: Number(amount),
+      });
+
+      this.logger.log(`Payment successful: ${tran_id} for order ${order.order_number}`);
+
+      return { message: 'Payment processed successfully' };
+    } catch (error) {
+      await queryRunner.rollbackTransaction();
+      this.logger.error(`Payment success handling failed: ${error.message}`, error.stack);
+      throw error;
+    } finally {
+      await queryRunner.release();
     }
-
-    // Idempotent: skip if already processed
-    if (payment.status === PaymentStatus.SUCCESS) {
-      return { message: 'Payment already processed' };
-    }
-
-    payment.status = PaymentStatus.SUCCESS;
-    payment.paid_at = new Date();
-    payment.gateway_response = body;
-    await this.paymentRepo.save(payment);
-
-    // Update order status to CONFIRMED
-    const order = payment.order;
-    order.status = OrderStatus.CONFIRMED;
-    await this.orderRepo.save(order);
-
-    this.eventEmitter.emit('payment.success', {
-      orderId: order.id,
-      orderNumber: order.order_number,
-      transactionId: tran_id,
-      amount: Number(amount),
-    });
-
-    this.logger.log(`Payment successful: ${tran_id} for order ${order.order_number}`);
-
-    return { message: 'Payment processed successfully' };
   }
 
   /**

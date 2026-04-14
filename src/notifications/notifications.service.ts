@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Notification } from './entities/notification.entity';
 import { EmailService } from '../email/email.service';
+import { OrdersService } from '../orders/orders.service';
 
 @Injectable()
 export class NotificationsService {
@@ -12,6 +13,7 @@ export class NotificationsService {
   constructor(
     @InjectRepository(Notification)
     private readonly notificationRepo: Repository<Notification>,
+    private readonly ordersService: OrdersService,
     private readonly emailService: EmailService,
   ) {}
 
@@ -24,15 +26,19 @@ export class NotificationsService {
     userId: number;
     totalAmount: number;
   }) {
-    this.logger.log(`[Event] order.created: ${payload.orderNumber}`);
+    try {
+      this.logger.log(`[Event] order.created: ${payload.orderNumber}`);
 
-    await this.createNotification(
-      payload.userId,
-      'order',
-      'Order Placed Successfully',
-      `Your order #${payload.orderNumber} has been placed. Total: ৳${payload.totalAmount}`,
-      payload,
-    );
+      await this.createNotification(
+        payload.userId,
+        'order',
+        'Order Placed Successfully',
+        `Your order #${payload.orderNumber} has been placed. Total: ৳${payload.totalAmount}`,
+        payload,
+      );
+    } catch (e) {
+      this.logger.error(`Failed to handle order.created event: ${e.message}`, e.stack);
+    }
   }
 
   @OnEvent('payment.success')
@@ -42,8 +48,23 @@ export class NotificationsService {
     transactionId: string;
     amount: number;
   }) {
-    this.logger.log(`[Event] payment.success: ${payload.transactionId}`);
-    // Notification will be created when we have the userId from the order
+    try {
+      this.logger.log(`[Event] payment.success: ${payload.transactionId}`);
+      
+      const order = await this.ordersService.findOne(payload.orderId);
+
+      if (order && order.user) {
+        await this.createNotification(
+          order.user.id,
+          'payment',
+          'Payment Successful',
+          `Payment of ৳${payload.amount} for order #${payload.orderNumber} was successful.`,
+          payload,
+        );
+      }
+    } catch (e) {
+      this.logger.error(`Failed to handle payment.success event: ${e.message}`, e.stack);
+    }
   }
 
   @OnEvent('order.status_changed')
@@ -53,9 +74,25 @@ export class NotificationsService {
     fromStatus: string;
     toStatus: string;
   }) {
-    this.logger.log(
-      `[Event] order.status_changed: ${payload.orderNumber} ${payload.fromStatus} → ${payload.toStatus}`,
-    );
+    try {
+      this.logger.log(
+        `[Event] order.status_changed: ${payload.orderNumber} ${payload.fromStatus} → ${payload.toStatus}`,
+      );
+
+      const order = await this.ordersService.findOne(payload.orderId);
+
+      if (order && order.user) {
+        await this.createNotification(
+          order.user.id,
+          'order',
+          'Order Status Updated',
+          `Your order #${payload.orderNumber} is now ${payload.toStatus}.`,
+          payload,
+        );
+      }
+    } catch (e) {
+      this.logger.error(`Failed to handle order.status_changed event: ${e.message}`, e.stack);
+    }
   }
 
   @OnEvent('delivery.assigned')
@@ -64,15 +101,19 @@ export class NotificationsService {
     orderId: number;
     agentId: number;
   }) {
-    this.logger.log(`[Event] delivery.assigned: delivery ${payload.deliveryId} to agent ${payload.agentId}`);
+    try {
+      this.logger.log(`[Event] delivery.assigned: delivery ${payload.deliveryId} to agent ${payload.agentId}`);
 
-    await this.createNotification(
-      payload.agentId,
-      'delivery',
-      'New Delivery Assignment',
-      `You have been assigned a new delivery for order ID ${payload.orderId}.`,
-      payload,
-    );
+      await this.createNotification(
+        payload.agentId,
+        'delivery',
+        'New Delivery Assignment',
+        `You have been assigned a new delivery for order ID ${payload.orderId}.`,
+        payload,
+      );
+    } catch (e) {
+      this.logger.error(`Failed to handle delivery.assigned event: ${e.message}`, e.stack);
+    }
   }
 
   @OnEvent('delivery.status_changed')
@@ -81,7 +122,11 @@ export class NotificationsService {
     status: string;
     orderId: number;
   }) {
-    this.logger.log(`[Event] delivery.status_changed: ${payload.status}`);
+    try {
+      this.logger.log(`[Event] delivery.status_changed: ${payload.status}`);
+    } catch (e) {
+      this.logger.error(`Failed to handle delivery.status_changed event: ${e.message}`, e.stack);
+    }
   }
 
   @OnEvent('inventory.low_stock')
@@ -90,10 +135,14 @@ export class NotificationsService {
     currentStock: number;
     threshold: number;
   }) {
-    this.logger.warn(
-      `[Event] inventory.low_stock: Product ${payload.productId} has ${payload.currentStock} units (threshold: ${payload.threshold})`,
-    );
-    // In production, notify all admins
+    try {
+      this.logger.warn(
+        `[Event] inventory.low_stock: Product ${payload.productId} has ${payload.currentStock} units (threshold: ${payload.threshold})`,
+      );
+      // In production, notify all admins
+    } catch (e) {
+      this.logger.error(`Failed to handle inventory.low_stock event: ${e.message}`, e.stack);
+    }
   }
 
   @OnEvent('inventory.updated')
@@ -102,9 +151,13 @@ export class NotificationsService {
     action: string;
     quantity: number;
   }) {
-    this.logger.log(
-      `[Event] inventory.updated: Product ${payload.productId} - ${payload.action} ${payload.quantity} units`,
-    );
+    try {
+      this.logger.log(
+        `[Event] inventory.updated: Product ${payload.productId} - ${payload.action} ${payload.quantity} units`,
+      );
+    } catch (e) {
+      this.logger.error(`Failed to handle inventory.updated event: ${e.message}`, e.stack);
+    }
   }
 
   // ─── CRUD ─────────────────────────────────────────────────────

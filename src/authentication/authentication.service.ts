@@ -191,25 +191,10 @@ export class AuthenticationService {
   }
 
   /**
-   * Reset password using token
+   * Reset password using token and email
    */
   async resetPassword(dto: ResetPasswordDto) {
-    // Find users with pending reset tokens using query builder
-    // since password_reset_token has select: false
-    const user = await this.usersService.findByEmail(dto.token); // We need to find a different way
-
-    // Actually, we need the email from the frontend as well
-    // For simplicity, we'll search all users with non-null reset tokens
-    // In production, the reset URL includes the email
-    throw new BadRequestException(
-      'Please provide the email address associated with the reset token',
-    );
-  }
-
-  /**
-   * Reset password with email + token
-   */
-  async resetPasswordWithEmail(email: string, token: string, newPassword: string) {
+    const { email, token, new_password } = dto;
     const user = await this.usersService.findByEmail(email);
 
     if (!user || !user.password_reset_token || !user.password_reset_expires) {
@@ -229,11 +214,12 @@ export class AuthenticationService {
       throw new BadRequestException('Invalid reset token');
     }
 
-    const hashedPassword = await this.hashingProvider.hashpassword(newPassword);
+    const hashedPassword = await this.hashingProvider.hashpassword(new_password);
     await this.usersService.updatePassword(user.id, hashedPassword);
 
     return { message: 'Password reset successfully' };
   }
+
 
   // ─── Private Helpers ──────────────────────────────────────────
 

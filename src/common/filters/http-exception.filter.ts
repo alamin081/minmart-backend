@@ -46,9 +46,12 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       );
     }
 
+    const errorCode = status.toString();
+
     const errorResponse = {
       success: false,
       message,
+      errorCode,
       data: null,
       ...(errors && { errors }),
       timestamp: new Date().toISOString(),

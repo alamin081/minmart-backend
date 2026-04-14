@@ -1,0 +1,297 @@
+========================================================
+🚀 MINMART E-COMMERCE BACKEND API v1
+========================================================
+
+Author: Senior Backend Architect
+Status: Production-Ready
+Version: v1.0.0
+
+---
+
+========================================================
+🧠 1. EXISTING CODEBASE ANALYSIS REPORT
+========================================================
+
+✅ FULLY IMPLEMENTED & STABLE
+- Authentication (JWT Access + Refresh tokens, Password recovery)
+- Users (Profile CRUD, Status management)
+- Products (CRUD, pagination, dynamic filtering)
+- Categories (Hierarchical cataloging)
+- Inventory (Transactional stock reservations)
+- Cart (State management)
+- Orders (End-to-end checkout with atomic transactions)
+- Payments (SSLCommerz external integration via secure IPN)
+- Notifications (Event-driven email & system alerts)
+- Delivery & Tracking (REST + secure WebSocket mapping)
+- Reviews (Product feedback mechanisms)
+
+⚠️ PARTIALLY IMPLEMENTED (Functioning but simplistic)
+- Search (Basic string matching, pending ElasticSearch integration)
+- Admin Dashboard (Basic KPI aggregates)
+- Product Images (Minimal implementation)
+- Coupons (Basic logic)
+
+❌ MISSING / BROKEN FEATURES
+- Wishlist (Not present in system architecture)
+- Payment Refunds (No gateway refund mapping yet)
+
+### GLOBAL SYSTEM STATUS
+✔ RBAC Implementation: Fully active via global `JwtAuthGuard` & `RolesGuard`.
+✔ Event System Status: Fully operational handling side-effects asynchronously.
+✔ WebSocket Tracking Status: Fully secured with JWT socket handshake validation.
+✔ Payment Integration Status: Fully integrated mapped via `sslcommerz-lts`.
+
+---
+
+========================================================
+📦 2. COMPLETE API DOCUMENTATION
+========================================================
+
+## BASE INFORMATION
+- **Base URL:** `https://your-domain.com/api/v1` (Local: `http://localhost:3000/api/v1`)
+- **Authentication:** `Authorization: Bearer <Access-Token>`
+- **Content-Type:** `application/json`
+- **Global Response Format:**
+```json
+{
+  "success": true | false,
+  "message": "Human readable message",
+  "errorCode": "HTTP Status (e.g., 400, 401)", // Optional
+  "data": { ... } | [ ... ] | null
+}
+```
+
+---
+
+## MODULE-WISE API DOCUMENTATION
+
+### 🔐 1. Authentication (`/auth`)
+
+| Endpoint | Method | Description | Role Access |
+|---|---|---|---|
+| `/auth/signup` | POST | Register new user account | PUBLIC |
+| `/auth/login` | POST | Login and receive tokens | PUBLIC |
+| `/auth/refresh` | POST | Rotate access & refresh tokens | PUBLIC |
+| `/auth/forgot-password` | POST | Request password reset token to email | PUBLIC |
+| `/auth/reset-password` | POST | Reset password using token | PUBLIC |
+| `/auth/logout` | POST | Invalidate active sessions | ALL LOGGED-IN |
+
+*Example Request (Login)*:
+```json
+{ "phone": "+8801700000000", "password": "securepassword123" }
+```
+*Example Response*:
+```json
+{
+  "success": true,
+  "message": "Login successful",
+  "data": {
+    "user": { "id": 1, "role": "USER", "phone": "+..."},
+    "access_token": "eyJ...",
+    "refresh_token": "eyJ..."
+  }
+}
+```
+
+### 👤 2. Users (`/users`)
+
+| Endpoint | Method | Description | Role Access |
+|---|---|---|---|
+| `/users/profile` | GET | Retrieve own profile | ALL LOGGED-IN |
+| `/users/profile` | PATCH | Update own profile | ALL LOGGED-IN |
+| `/users` | GET | Fetch paginated users | ADMIN, SUPER_ADMIN |
+| `/users/:id/status` | PATCH | Update user state (Active/Suspended) | ADMIN, SUPER_ADMIN |
+| `/users/:id/role` | PATCH | Update user role | SUPER_ADMIN |
+
+*Query Parameters (`/users`)*: `page`, `limit`, `search`, `role`
+
+### 🛍 3. Products (`/products`)
+
+| Endpoint | Method | Description | Role Access |
+|---|---|---|---|
+| `/products` | GET | Get paginated & filtered products | PUBLIC |
+| `/products/:id` | GET | Get single product | PUBLIC |
+| `/products` | POST | Create new product | ADMIN, MANAGER |
+| `/products/:id` | PATCH | Update product data/pricing | ADMIN, MANAGER |
+| `/products/:id` | DELETE | Remove product (Soft delete) | ADMIN, MANAGER |
+
+*Query Parameters (`/products`)*: `page`, `limit`, `categoryId`, `minPrice`, `maxPrice`, `status`, `search`
+
+### 📁 4. Categories (`/categories`)
+
+| Endpoint | Method | Description | Role Access |
+|---|---|---|---|
+| `/categories` | GET | List all active categories | PUBLIC |
+| `/categories` | POST | Create category | ADMIN, MANAGER |
+
+### 🗄 5. Inventory (`/inventory`)
+
+| Endpoint | Method | Description | Role Access |
+|---|---|---|---|
+| `/inventory/product/:id` | GET | Check precise stock mappings | ADMIN, MANAGER |
+| `/inventory` | POST | Initial stock setup | ADMIN, MANAGER |
+| `/inventory/:id` | PATCH | Update threshold/restock | ADMIN, MANAGER |
+
+### 🛒 6. Cart (`/cart`)
+
+| Endpoint | Method | Description | Role Access |
+|---|---|---|---|
+| `/cart` | GET | View active cart | USER |
+| `/cart` | POST | Add product to cart | USER |
+| `/cart/:productId` | PATCH | Update cart quantity | USER |
+| `/cart/:productId` | DELETE | Remove item from cart | USER |
+| `/cart` | DELETE | Clear cart | USER |
+
+### 📦 7. Orders (`/orders`)
+
+| Endpoint | Method | Description | Role Access |
+|---|---|---|---|
+| `/orders` | POST | Checkout and generate order | USER |
+| `/orders/my-orders` | GET | Fetch user's order history | USER |
+| `/orders/:id` | GET | View specific order details | USER, ADMIN, MANAGER |
+| `/orders` | GET | List global paginated orders | ADMIN, MANAGER |
+| `/orders/:id/status` | PATCH | Transition order states | ADMIN, MANAGER |
+| `/orders/:id/cancel` | PATCH | Cancel order & release stock | USER, ADMIN, MANAGER |
+
+*Create Order Payload Example*:
+```json
+{
+  "shipping_address": "Dhaka, BD",
+  "shipping_phone": "01711...",
+  "payment_method": "SSLCOMMERZ",
+  "items": [
+    { "product_id": 5, "quantity": 2 }
+  ]
+}
+```
+
+### 💳 8. Payments (`/payments`)
+
+| Endpoint | Method | Description | Role Access |
+|---|---|---|---|
+| `/payments/initiate/:orderId` | POST | Generate SSLCommerz gateway link | USER |
+| `/payments/success` | POST | Gateway Webhook: Payment processed | SERVER-TO-SERVER |
+| `/payments/fail` | POST | Gateway Webhook: Payment failed | SERVER-TO-SERVER |
+| `/payments/cancel` | POST | Gateway Webhook: User aborted | SERVER-TO-SERVER |
+
+### 🚚 9. Delivery & Tracking (`/delivery` & `/tracking`)
+
+| Endpoint | Method | Description | Role Access |
+|---|---|---|---|
+| `/delivery/assign` | POST | Map order to delivery agent | ADMIN, MANAGER |
+| `/delivery/my-deliveries`| GET | List agent's pending jobs | DELIVERY_AGENT |
+| `/delivery/:id/status`| PATCH | Update transit states | DELIVERY_AGENT, MANAGER |
+
+### 🎟 10. Coupons (`/coupons`)
+- `GET /coupons`, `POST /coupons`, `POST /coupons/apply`
+
+### ⭐ 11. Reviews (`/reviews`)
+- `POST /reviews` (USER), `GET /reviews/product/:id` (PUBLIC)
+
+### 🔔 12. Notifications (`/notifications`)
+- `GET /notifications` (SELF), `PATCH /notifications/:id/read` (SELF)
+
+---
+
+========================================================
+🔄 3. BUSINESS LOGIC DOCUMENTATION 
+========================================================
+
+## 🛒 Order Flow
+1. User populates cart.
+2. User fires `POST /orders`. System initiates **QueryRunner Transaction**.
+3. **Stock is instantly reserved** to prevent overselling. Order entity mapped.
+4. If payment method is SSLCommerz, order rests at `PENDING`.
+5. Post-payment, order moves to `CONFIRMED`.
+6. Operations manage routing until `DELIVERED`, which officially deducts inventory permanently.
+*(Failure at any step perfectly rolls back the entire database matrix.)*
+
+## 💳 Payment Flow (SSLCommerz)
+1. `POST /payments/initiate/:orderId` -> Returns external `payment_url`.
+2. Frontend redirects User. User settles bill.
+3. Gateway calls `POST /payments/success`.
+4. Backend opens QueryRunner -> Validates Transaction ID -> Marks Paid -> Escalate Order to `CONFIRMED`.
+
+## 📦 Inventory Flow
+- **Reservation Phase:** When checkout executes, quantities lock.
+- **Consumption Phase:** When Order changes to `DELIVERED`.
+- **Restoration Phase:** If Order is `CANCELLED`, previously locked stock reverses to available pool automatically.
+
+## 🚚 Delivery Flow
+Order CONFIRMED -> `Assign` to Agent -> Agent sees job -> Agent taps `Pick Up` -> Agent starts travel -> Agent submits `Delivered`.
+
+---
+
+========================================================
+🔐 4. RBAC (ROLE-BASED ACCESS CONTROL)
+========================================================
+
+- **USER**: Base customer. Can read catalog, push to cart, checkout, view own tracking and orders.
+- **DELIVERY_AGENT**: Isolated portal. Can only view assigned deliveries, alter their transit states, and push socket location pings.
+- **MANAGER**: Operations core. Can alter product catalogs, process orders, handle offline inventory restocks, and dispatch deliveries. Limited to organizational tasks.
+- **ADMIN**: Equivalent to MANAGER but traditionally handles User suspensions and dispute logic.
+- **SUPER_ADMIN**: Immutable role. The only role capable of modifying other Users' access scopes (turning a USER into an ADMIN).
+
+---
+
+========================================================
+📡 5. WEBSOCKET DOCUMENTATION (Tracking)
+========================================================
+
+**Namespace Integration:** `wss://your-domain.com/tracking`
+
+**1. Secure Connection Flow**
+- Frontend initiates Socket.io client.
+- Auth required inside client handshake:
+  `{ headers: { authorization: "Bearer eyJ..." } }`
+- Backend parses JWT. If invalid -> disconnects automatically.
+- If payload `role == DELIVERY_AGENT`, socket maps globally for location pushes.
+
+**2. Events Sent By Frontend (Emitters)**
+- `track_order` (Payload: `{ orderId }`) -> Subscribes customer to live feed map room.
+- `update_location` (Payload: `{ deliveryId, orderId, latitude, longitude }`) -> Emitted exclusively by DELIVERY_AGENT routing app.
+
+**3. Events Listened by Frontend (Listeners)**
+- `tracking_started`: Confirmation of room join.
+- `location_update`: Returns `{ latitude, longitude, timestamp }`. Used to plot markers on UI maps exactly.
+- `error`: Triggers upon unauthenticated access or failed actions.
+
+---
+
+========================================================
+⚙️ 6. SYSTEM ARCHITECTURE SUMMARY
+========================================================
+
+- **Architecture:** Node.JS + NestJS mapping explicit loosely-coupled Domain Driven Modules.
+- **Database Layer:** PostgreSQL operated via TypeORM. Strict relational linkages (Foreign Constraints) exist between Orders, Entities, Agents, Users.
+- **Event-Driven Resilience:** Leveraging `@nestjs/event-emitter`, core functions never wait for auxiliary tasks. `order.created` fires notifications and metrics parallelly allowing fast REST cycle termination.
+- **Transaction Handling:** Critical financial and stock flows are encapsulated within `DataSource QueryRunner` blocks. Meaning, if an order item fails to persist to PGSQL, the reserved inventory count unrolls backwards intrinsically zeroing database drift.
+- **Runtime Hardening:** Global HTTP Filters shape exceptions, interceptors mutate responses cleanly, and guards execute prior to payload mapping. `Helmet` and `Throttler` reject aggressive external attacks.
+
+---
+
+========================================================
+🚀 7. FRONTEND INTEGRATION GUIDE
+========================================================
+
+**1. Authentication Engine & Sessions**
+- When `/login` successfully completes, store the `access_token` and `refresh_token` in Secure `HttpOnly` Cookies or Encrypted LocalStorage.
+- Inject `access_token` identically across all Axios/Fetch interceptor Authorization heads: `Bearer ${token}`.
+- If an API returns **401 Unauthorized**, intercept it implicitly -> fire `/auth/refresh` -> Resend original failing request automatically yielding seamless UX.
+
+**2. Pagination Consumption**
+- Always push `?page=1&limit=20` to `GET` requests that map arrays (Users, Orders, Products).
+- Extract structure from `.data` wrapper. The `.meta` wrapper denotes `totalPages` and `total` count; plot your generic UI table pagination based on this exactly.
+
+**3. Role-Based UI Behaviours**
+- Extract the user object alongside tokens during login.
+- Store `user.role` centrally (e.g. Redux Toolkit/Zustand slice).
+- On routes matching `ADMIN`, map navigation items securely. Do not show CMS elements to users with `USER` role to avoid 403 API responses.
+
+**4. Filtering Parameters**
+- Map UI state changes logically tracking debounced input values directly stringifying to queries: `/api/v1/products?search=Apple&minPrice=100&maxPrice=500`
+
+**5. WebSocket Wiring**
+- Delay instantiating WebSocket connection until the User views the Track Order page specifically, minimizing server overload. Use hooks gracefully (e.g., `useEffect` teardown calling `socket.disconnect()`).
+
+**End of File.**

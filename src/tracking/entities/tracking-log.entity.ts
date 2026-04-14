@@ -5,6 +5,7 @@ import {
   ManyToOne,
   JoinColumn,
   CreateDateColumn,
+  Index,
 } from 'typeorm';
 import { Delivery } from '../../delivery/entities/delivery.entity';
 
@@ -15,6 +16,7 @@ export class TrackingLog {
 
   @ManyToOne(() => Delivery, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'delivery_id' })
+  @Index()
   delivery: Delivery;
 
   @Column('decimal', { precision: 10, scale: 7 })

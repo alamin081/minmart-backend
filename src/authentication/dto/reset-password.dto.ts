@@ -1,6 +1,10 @@
-import { IsNotEmpty, IsString, MinLength, MaxLength } from 'class-validator';
+import { IsNotEmpty, IsString, IsEmail, MinLength, MaxLength } from 'class-validator';
 
 export class ResetPasswordDto {
+  @IsNotEmpty({ message: 'Email is required' })
+  @IsEmail({}, { message: 'Invalid email format' })
+  email: string;
+
   @IsNotEmpty({ message: 'Reset token is required' })
   @IsString()
   token: string;

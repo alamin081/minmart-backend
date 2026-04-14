@@ -4,6 +4,7 @@ import {
   Column,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { Order } from './order.entity';
 import { Product } from '../../products/entities/product.entity';
@@ -15,10 +16,12 @@ export class OrderItem {
 
   @ManyToOne(() => Order, (order) => order.items, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'order_id' })
+  @Index()
   order: Order;
 
   @ManyToOne(() => Product, { eager: true, onDelete: 'SET NULL', nullable: true })
   @JoinColumn({ name: 'product_id' })
+  @Index()
   product: Product;
 
   @Column({ type: 'varchar', length: 255 })
