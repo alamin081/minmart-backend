@@ -11,6 +11,7 @@ import { OrdersModule } from './orders/orders.module';
 import { ProductsModule } from './products/products.module';
 import { ProductImagesModule } from './product-images/product-images.module';
 import { InventoryModule } from './inventory/inventory.module';
+import { CategoriesModule } from './categories/categories.module';
 
 @Module({
   imports: [
@@ -35,15 +36,12 @@ import { InventoryModule } from './inventory/inventory.module';
         transport: {
           host: config.get('SMTP_HOST') || 'smtp.gmail.com',
           port: Number(config.get('SMTP_PORT') ?? 465),
-          secure: config.get('SMTP_SECURE') === 'true', // SSL
+          secure: config.get('SMTP_SECURE') === 'true',
           ignoreTLS: config.get('SMTP_IGNORE_TLS') === 'true',
           auth: {
             user: config.get('SMTP_USER') || 'your_email@gmail.com',
             pass: config.get('SMTP_PASS') || 'your_app_password',
           },
-        },
-        defaults: {
-          from: `"${config.get('APP_NAME') || 'Laundry App'}" <${config.get('SMTP_USER')}>`,
         },
       }),
     }),
@@ -56,6 +54,7 @@ import { InventoryModule } from './inventory/inventory.module';
     ProductsModule,
     ProductImagesModule,
     InventoryModule,
+    CategoriesModule,
   ],
 })
 export class AppModule {}

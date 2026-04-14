@@ -5,9 +5,12 @@ import {
   OneToMany,
   CreateDateColumn,
   UpdateDateColumn,
+  ManyToOne,
+  JoinColumn,
 } from 'typeorm';
 import { ProductImage } from '../../product-images/entities/product-image.entity';
 import { Inventory } from '../../inventory/entities/inventory.entity';
+import { Category } from '../../categories/entities/category.entity';
 
 @Entity('products')
 export class Product {
@@ -29,8 +32,14 @@ export class Product {
   @Column()
   sku: string;
 
-  @Column()
-  category_id: number;
+  // ❌ remove this
+  // @Column()
+  // category_id: number;
+
+  // ✅ ADD THIS (RELATION)
+  @ManyToOne(() => Category, (category) => category.products)
+  @JoinColumn({ name: 'category_id' })
+  category: Category;
 
   @Column('decimal', { nullable: true })
   weight: number;
