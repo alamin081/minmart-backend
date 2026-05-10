@@ -40,6 +40,12 @@ async function bootstrap() {
     credentials: true,
   });
 
+//   app.enableCors({
+//   origin: process.env.FRONTEND_URL || 'http://localhost:4000',
+//   methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
+//   credentials: true,
+// });
+
   const port = process.env.PORT ? parseInt(process.env.PORT) : 3000;
   await app.listen(port);
 
