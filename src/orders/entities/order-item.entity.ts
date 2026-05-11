@@ -8,6 +8,7 @@ import {
 } from 'typeorm';
 import { Order } from './order.entity';
 import { Product } from '../../products/entities/product.entity';
+import { ProductVariant } from '../../products/entities/product-variant.entity';
 
 @Entity('order_items')
 export class OrderItem {
@@ -24,8 +25,17 @@ export class OrderItem {
   @Index()
   product: Product;
 
+  // NEW: variant reference
+  @ManyToOne(() => ProductVariant, { nullable: true, onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'variant_id' })
+  @Index()
+  variant: ProductVariant;
+
   @Column({ type: 'varchar', length: 255 })
   product_name: string;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  variant_sku: string;
 
   @Column({ type: 'int' })
   quantity: number;

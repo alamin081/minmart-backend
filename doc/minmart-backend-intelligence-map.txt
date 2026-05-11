@@ -1,841 +1,510 @@
-﻿  ================================================================================
-      MINMART BACKEND INTELLIGENCE MAP â€” COMPLETE SYSTEM DOCUMENTATION
-      NestJS + TypeORM + PostgreSQL | Global Prefix: /api/v1 | Port: 3000
-  ================================================================================
+﻿================================================================================
+MINMART BACKEND INTELLIGENCE MAP â€” v3.0 (Enterprise Refactor)
+NestJS 11 + TypeORM 0.3 + PostgreSQL | Prefix: /api/v1 | Port: 3000
+Generated: 2026-05-10 | Modules: 28 | Tables: 32 | REST APIs: ~120
+================================================================================
 
   ================================================================================
   1. SYSTEM OVERVIEW
   ================================================================================
 
-  MinMart is a production-grade E-commerce backend for the Bangladeshi market.
-  Built with NestJS, TypeORM, PostgreSQL, SSLCommerz payments, and Socket.IO.
+  Tech Stack:
+    Runtime     : Node.js + NestJS 11.x
+    ORM         : TypeORM 0.3.25 (synchronize: true in dev)
+    Database    : PostgreSQL (database: MIN_MART)
+    Auth        : JWT (access 15m + refresh 7d) via @nestjs/jwt 11
+    Payment     : SSLCommerz (sslcommerz-lts)
+    Email       : Nodemailer + @nestjs-modules/mailer
+    Realtime    : Socket.IO via @nestjs/websockets + @nestjs/platform-socket.io
+    Security    : Helmet, CORS, @nestjs/throttler
+    Events      : @nestjs/event-emitter
+    Scheduler   : @nestjs/schedule
 
-  Technology Stack:
-    - Framework:     NestJS (Node.js)
-    - ORM:           TypeORM
-    - Database:      PostgreSQL
-    - Auth:          JWT (Access 15m + Refresh 7d)
-    - Payments:      SSLCommerz (Bangladesh)
-    - Real-time:     Socket.IO (delivery tracking)
-    - Email:         @nestjs-modules/mailer (SMTP)
-    - Events:        @nestjs/event-emitter
-    - Security:      Helmet, Throttler, bcrypt
-    - Validation:    class-validator + class-transformer
-
-  Global Configuration (main.ts):
+  Bootstrap (main.ts):
     - Global prefix: api/v1
-    - ValidationPipe: whitelist=true, forbidNonWhitelisted=true, transform=true
-    - GlobalExceptionFilter: Standardized error responses
-    - ResponseInterceptor: Wraps all responses in { success, message, data, meta }
-    - Helmet: Security headers
-    - CORS: Configurable via FRONTEND_URL env
-    - ThrottlerGuard: 60s TTL, 100 requests (global)
-    - JwtAuthGuard: Applied globally, bypass with @Public()
+    - Helmet security headers
+    - ValidationPipe: whitelist, forbidNonWhitelisted, transform, implicitConversion
+    - GlobalExceptionFilter (HttpExceptionFilter)
+    - ResponseInterceptor (standardized { success, data, message })
+    - CORS: origin from FRONTEND_URL env or '*'
 
-  Standard Success Response:
-    { "success": true, "message": "...", "data": {...}, "meta": {...} }
+  Global Guards (app.module):
+    1. JwtAuthGuard   â€” applied to ALL routes, skip with @Public()
+    2. ThrottlerGuard â€” rate limit: THROTTLE_TTL(60s) / THROTTLE_LIMIT(100)
 
-  Standard Error Response:
-    { "success": false, "message": "...", "errorCode": "400", "data": null,
-      "errors": [...], "timestamp": "...", "path": "..." }
+  Middleware:
+    - RequestLoggerMiddleware â€” logs method, url, status, duration, IP, user-agent
 
-  System Enums:
-    Role:           SUPER_ADMIN | ADMIN | MANAGER | DELIVERY_AGENT | USER
-    AccountStatus:  ACTIVE | INACTIVE | SUSPENDED
-    OrderStatus:    PENDING | CONFIRMED | PROCESSING | OUT_FOR_DELIVERY | DELIVERED | CANCELLED
-    PaymentStatus:  PENDING | SUCCESS | FAILED | CANCELLED | REFUNDED
-    DeliveryStatus: ASSIGNED | ACCEPTED | PICKED_UP | IN_TRANSIT | DELIVERED
+  Enums:
+    Role          : SUPER_ADMIN | ADMIN | MANAGER | DELIVERY_AGENT | USER
+    AccountStatus : ACTIVE | SUSPENDED | BANNED
+    OrderStatus   : PENDING | CONFIRMED | PROCESSING | OUT_FOR_DELIVERY | DELIVERED | CANCELLED
+    DeliveryStatus: ASSIGNED | ACCEPTED | PICKED_UP | DELIVERED
+    PaymentStatus : PENDING | SUCCESS | FAILED | CANCELLED
 
-  Order State Machine:
-    PENDING           â†’ CONFIRMED, CANCELLED
-    CONFIRMED         â†’ PROCESSING, CANCELLED
-    PROCESSING        â†’ OUT_FOR_DELIVERY, CANCELLED
-    OUT_FOR_DELIVERY  â†’ DELIVERED
-    DELIVERED         â†’ (terminal)
-    CANCELLED         â†’ (terminal)
+  Order Status Transitions (State Machine):
+    PENDING         -> CONFIRMED, CANCELLED
+    CONFIRMED       -> PROCESSING, CANCELLED
+    PROCESSING      -> OUT_FOR_DELIVERY, CANCELLED
+    OUT_FOR_DELIVERY-> DELIVERED
+    DELIVERED       -> (terminal)
+    CANCELLED       -> (terminal)
 
-  Shared PaginationQueryDto:
-    page      | number | optional | default: 1   | @IsInt, @Min(1)
-    limit     | number | optional | default: 20  | @IsInt, @Min(1)
-    sortBy    | string | optional | default: created_at
-    sortOrder | string | optional | default: DESC | @IsIn(['ASC','DESC'])
+  Permission System (70 permissions):
+    Pattern: module:action (e.g. products:create, orders:read_own)
+    SUPER_ADMIN: ALL permissions (bypass)
+    ADMIN: 23 permissions (full CRUD except role management)
+    MANAGER: 12 permissions (read + limited update)
+    DELIVERY_AGENT: 5 permissions (own deliveries + tracking)
+    USER: 12 permissions (own orders + reviews + read)
+
+  Modules (28 total):
+    EXISTING (17): Authentication, Users, Products, Categories, Inventory, Cart,
+                   Orders, Payments, Delivery, Tracking, Notifications, Coupons,
+                   Reviews, Search, Admin, Email, ProductImages
+    NEW (11):      Brands, Tags, Warehouses, Suppliers, PurchaseOrders,
+                   UserAddresses, Wishlists, Settings, Audit, Taxes, Refunds
 
   ================================================================================
-  2. MODULES â€” COMPLETE API DOCUMENTATION
+  2. FULL API INDEX (120 REST APIs + 2 WebSocket Events)
   ================================================================================
 
-  ========================================
-  MODULE: AUTHENTICATION
-  Controller: AuthenticationController
-  Route Prefix: /auth
-  ========================================
-
-  API: POST /api/v1/auth/signup
-    Auth: PUBLIC
-    Roles: NONE
-
-    Request Body (SignupDto):
-      full_name  | string | optional | @MaxLength(100)
-      email      | string | optional | @IsEmail
-      phone      | string | REQUIRED | @IsMobilePhone('bn-BD') â€” Bangladeshi format
-      password   | string | REQUIRED | @MinLength(6), @MaxLength(50)
-      address    | string | optional | @MaxLength(500)
-
-    Business Flow:
-      1. Hash password via bcrypt
-      2. Check phone uniqueness â†’ 409 ConflictException if exists
-      3. Check email uniqueness (if provided) â†’ 409 if exists
-      4. Create User record (role=USER, status=ACTIVE)
-      5. Send welcome email (non-blocking, failure logged not thrown)
-      6. Generate JWT Access Token (15m) + Refresh Token (7d)
-      7. Hash refresh token â†’ store in users.refresh_token
-      8. Return user info + both tokens
-
-    DB Operations: INSERT users; UPDATE users.refresh_token
-    Side Effects: Email â†’ sendWelcomeEmail()
-    Edge Cases: Duplicate phone â†’ 409; Duplicate email â†’ 409
-
-    Response:
-      { message, user: { id, full_name, email, phone, role }, access_token, refresh_token }
-
-  ---
-
-  API: POST /api/v1/auth/login
-    Auth: PUBLIC | HttpCode: 200
-
-    Request Body (LoginDto):
-      phone    | string | REQUIRED | @IsMobilePhone('bn-BD')
-      password | string | REQUIRED | @MinLength(6)
-
-    Business Flow:
-      1. Find user by phone (with password + refresh_token selected)
-      2. Check status: SUSPENDED â†’ 403; INACTIVE â†’ 403
-      3. Compare password with bcrypt â†’ 401 if mismatch
-      4. Generate new token pair
-      5. Hash + store refresh token
-
-    DB Operations: SELECT users; UPDATE users.refresh_token
-    Edge Cases: Wrong phone â†’ 401; Wrong password â†’ 401; Suspended â†’ 403
-
-  ---
-
-  API: POST /api/v1/auth/refresh
-    Auth: PUBLIC | HttpCode: 200
-
-    Request Body (RefreshTokenDto):
-      refresh_token | string | REQUIRED | @IsNotEmpty, @IsString
-
-    Business Flow:
-      1. Verify refresh token JWT with JWT_REFRESH_SECRET
-      2. Find user by phone from payload
-      3. Compare token with stored hashed token
-      4. Generate new token pair, rotate refresh token
-
-    DB Operations: SELECT users; UPDATE users.refresh_token
-
-  ---
-
-  API: POST /api/v1/auth/logout
-    Auth: JWT REQUIRED | HttpCode: 200
-
-    Business Flow: Set users.refresh_token = NULL
-    DB Operations: UPDATE users.refresh_token
-
-  ---
-
-  API: POST /api/v1/auth/forgot-password
-    Auth: PUBLIC | HttpCode: 200
-
-    Request Body (ForgotPasswordDto):
-      email | string | REQUIRED | @IsEmail
-
-    Business Flow:
-      1. Find user by email
-      2. ALWAYS return success (anti-enumeration)
-      3. Generate 32-byte random token â†’ hash with bcrypt
-      4. Store hashed token + expiry (30 min)
-      5. Build reset URL and send email
-
-    DB Operations: SELECT users; UPDATE password_reset_token, password_reset_expires
-    Side Effects: Email â†’ sendPasswordResetEmail()
-    Security: Anti-enumeration â€” same response for valid/invalid emails
-
-  ---
-
-  API: POST /api/v1/auth/reset-password
-    Auth: PUBLIC | HttpCode: 200
-
-    Request Body (ResetPasswordDto):
-      email        | string | REQUIRED | @IsEmail
-      token        | string | REQUIRED | @IsString
-      new_password | string | REQUIRED | @MinLength(6), @MaxLength(50)
-
-    Business Flow:
-      1. Find user by email (with reset token fields)
-      2. Validate token exists and not expired â†’ 400 if invalid
-      3. Compare raw token with hashed stored token
-      4. Hash new password â†’ update
-      5. Clear reset token fields
-
-    DB Operations: SELECT users; UPDATE password, password_reset_token=NULL, password_reset_expires=NULL
-
-  ========================================
-  MODULE: USERS
-  Controller: UsersController
-  Route Prefix: /users
-  ========================================
-
-  API: GET /api/v1/users/profile
-    Auth: JWT | Roles: ANY AUTHENTICATED
-    Business Flow: Fetch own user by ID from JWT sub claim
-    DB Operations: SELECT users WHERE id = userId
-
-  ---
-
-  API: PATCH /api/v1/users/profile
-    Auth: JWT | Roles: ANY AUTHENTICATED
-
-    Request Body (UpdateProfileDto):
-      full_name  | string | optional | @MaxLength(100)
-      email      | string | optional | @IsEmail
-      address    | string | optional | @MaxLength(500)
-      gender     | string | optional | @MaxLength(20)
-      avatar_url | string | optional | @MaxLength(500)
-
-    Business Flow:
-      1. Fetch user by ID
-      2. If email changing â†’ check uniqueness â†’ 409 if taken
-      3. Merge DTO fields, save
-
-    DB Operations: SELECT users; UPDATE users
-
-  ---
-
-  API: GET /api/v1/users
-    Auth: JWT | Roles: ADMIN, MANAGER
-    Query: page, limit, sortBy, sortOrder, search, role
-    Business Flow: ILIKE search across full_name, email, phone; filter by role; paginate
-    DB Operations: SELECT users with pagination
-
-  ---
-
-  API: GET /api/v1/users/:id
-    Auth: JWT | Roles: ADMIN
-    Path Params: id (number)
-    DB Operations: SELECT users WHERE id
-
-  ---
-
-  API: PATCH /api/v1/users/:id/status
-    Auth: JWT | Roles: ADMIN
-
-    Request Body (UpdateUserStatusDto):
-      status | AccountStatus | REQUIRED | @IsEnum(AccountStatus) â€” ACTIVE/INACTIVE/SUSPENDED
-
-    Edge Cases: Cannot change SUPER_ADMIN status â†’ 403 ForbiddenException
-    DB Operations: SELECT users; UPDATE users.status
-
-  ---
-
-  API: PATCH /api/v1/users/:id/role
-    Auth: JWT | Roles: SUPER_ADMIN ONLY
-
-    Request Body (UpdateUserRoleDto):
-      role | Role | REQUIRED | @IsEnum(Role)
-
-    Edge Cases: Cannot change another SUPER_ADMIN's role â†’ 403
-    DB Operations: SELECT users; UPDATE users.role
-
-  ========================================
-  MODULE: PRODUCTS
-  Controller: ProductsController
-  Route Prefix: /products
-  ========================================
-
-  API: POST /api/v1/products
-    Auth: JWT | Roles: ADMIN, MANAGER
-
-    Request Body (CreateProductDto):
-      name           | string  | REQUIRED | @MaxLength(255)
-      description    | string  | optional | @IsString
-      price          | number  | REQUIRED | @Min(0), max 2 decimals
-      discount_price | number  | optional | @Min(0), max 2 decimals
-      sku            | string  | REQUIRED | @MaxLength(100), unique
-      category_id    | number  | optional | FK to categories
-      weight         | number  | optional | @Min(0), max 2 decimals
-      is_featured    | boolean | optional | @IsBoolean
-
-    DB Operations: INSERT products
-
-  ---
-
-  API: GET /api/v1/products
-    Auth: PUBLIC
-
-    Query Params (ProductFilterDto extends PaginationQueryDto):
-      search      | string | ILIKE on name + description
-      category_id | number | exact match
-      min_price   | number | @Min(0)
-      max_price   | number | @Min(0)
-      min_rating  | number | @Min(0), @Max(5)
-      in_stock    | string | true/false/1/0
-      is_featured | string | true/false/1/0
-      status      | string | ACTIVE/INACTIVE (default: ACTIVE)
-
-    Business Flow:
-      1. QueryBuilder with LEFT JOINs to category, images, inventory
-      2. Apply all filters
-      3. Default: only ACTIVE products
-      4. Safe sort whitelist: created_at, price, name, average_rating, total_reviews
-      5. Paginate
-
-    DB Operations: SELECT products + JOINs
-
-  ---
-
-  API: GET /api/v1/products/:id
-    Auth: PUBLIC
-    Relations: images, inventory, category
-
-  API: PATCH /api/v1/products/:id
-    Auth: JWT | Roles: ADMIN, MANAGER
-    Body: UpdateProductDto (PartialType of CreateProductDto)
-
-  API: DELETE /api/v1/products/:id
-    Auth: JWT | Roles: ADMIN, MANAGER
-    Type: SOFT DELETE (softRemove)
-
-  API: PATCH /api/v1/products/:id/restore
-    Auth: JWT | Roles: ADMIN ONLY
-    Type: Restore soft-deleted product
-
-  ========================================
-  MODULE: CATEGORIES
-  Controller: CategoriesController
-  Route Prefix: /categories
-  ========================================
-
-  API: POST /api/v1/categories
-    Auth: JWT | Roles: ADMIN
-
-    Request Body (CreateCategoryDto):
-      name       | string  | REQUIRED | @MaxLength(100)
-      slug       | string  | optional | Auto-generated from name if missing
-      description| string  | optional
-      image_url  | string  | optional
-      parent_id  | number  | optional | For subcategories
-      sort_order | number  | optional
-      is_active  | boolean | optional
-
-    Business Flow: Auto-generate slug from name (lowercase, hyphenated)
-    DB Operations: INSERT categories
-
-  ---
-
-  API: GET /api/v1/categories          â€” PUBLIC, all with children + parent
-  API: GET /api/v1/categories/tree     â€” PUBLIC, root categories with nested children (2 levels)
-  API: GET /api/v1/categories/:id      â€” PUBLIC, includes products + images + inventory + children + parent
-
-  API: PATCH /api/v1/categories/:id
-    Auth: JWT | Roles: ADMIN
-    Edge Case: Cannot set self as parent â†’ 400
-
-  API: DELETE /api/v1/categories/:id
-    Auth: JWT | Roles: ADMIN | Type: HARD DELETE
-    Edge Cases: Cannot delete if products assigned; Cannot delete if has children â†’ 400
-
-  API: GET /api/v1/categories/:id/products
-    Auth: PUBLIC | Query: page, limit, search
-
-  ========================================
-  MODULE: INVENTORY
-  Controller: InventoryController
-  Route Prefix: /inventory
-  CLASS-LEVEL GUARD: @UseGuards(RolesGuard) @Roles(ADMIN, MANAGER)
-  ========================================
-
-  API: POST /api/v1/inventory
-    Auth: JWT | Roles: ADMIN, MANAGER
-
-    Request Body (CreateInventoryDto):
-      product_id          | number | REQUIRED | @IsNumber
-      store_id            | number | optional | @IsNumber
-      stock               | number | REQUIRED | @Min(0)
-      low_stock_threshold | number | optional | @Min(1), default: 10
-
-    Business Flow:
-      1. Validate product exists â†’ 404
-      2. Create inventory (reserved_stock=0)
-      3. Auto-set status: stock > 0 ? IN_STOCK : OUT_OF_STOCK
-
-    DB Operations: SELECT products; INSERT inventory
-
-  ---
-
-  API: GET /api/v1/inventory/product/:id
-    Auth: JWT | Roles: ADMIN, MANAGER
-    Returns: All inventory records for a product (multi-store)
-
-  API: PATCH /api/v1/inventory/:id
-    Auth: JWT | Roles: ADMIN, MANAGER
-    Body: stock?, reserved_stock?, status?
-    Auto-recalculates status based on available = stock - reserved_stock
-
-  ---
-
-  INTERNAL METHODS (called by other services, not exposed as APIs):
-
-    reserveStock(productId, quantity):
-      - RACE-CONDITION SAFE: Raw SQL UPDATE ... WHERE stock - reserved_stock >= qty RETURNING id
-      - No rows returned â†’ 400 BadRequestException (insufficient stock)
-      - Emits inventory.low_stock if threshold reached
-
-    releaseStock(productId, quantity):
-      - Raw SQL: reserved_stock = GREATEST(reserved_stock - qty, 0)
-      - Emits inventory.updated
-
-    confirmStockDeduction(productId, quantity):
-      - Raw SQL: decrements BOTH stock AND reserved_stock
-      - Emits inventory.updated
-
-  ========================================
-  MODULE: CART
-  Controller: CartController
-  Route Prefix: /cart
-  ALL ENDPOINTS: JWT REQUIRED
-  ========================================
-
-  API: GET /api/v1/cart
-    Auth: JWT
-    Business Flow: Find/create cart for user with items â†’ product â†’ images
-    DB Operations: SELECT carts + JOINs; possibly INSERT carts
-
-  ---
-
-  API: POST /api/v1/cart/items
-    Auth: JWT
-
-    Request Body (AddCartItemDto):
-      product_id | number | REQUIRED | @IsNumber
-      quantity   | number | optional | @Min(1), default: 1
-
-    Business Flow:
-      1. Get or create cart
-      2. Validate product exists â†’ 404
-      3. If product already in cart â†’ INCREMENT quantity
-      4. If new â†’ create CartItem with unit_price = discount_price || price
-      5. Return updated cart
-
-    DB Operations: SELECT carts; SELECT products; INSERT or UPDATE cart_items
-
-  ---
-
-  API: PATCH /api/v1/cart/items/:id
-    Auth: JWT
-    Body (UpdateCartItemDto): quantity | number | REQUIRED | @Min(1)
-
-  API: DELETE /api/v1/cart/items/:id â€” JWT, removes single item
-  API: DELETE /api/v1/cart           â€” JWT, clears entire cart
-
-  ========================================
-  MODULE: ORDERS (MOST COMPLEX)
-  Controller: OrdersController
-  Route Prefix: /orders
-  ========================================
-
-  API: POST /api/v1/orders
-    Auth: JWT | Roles: ANY AUTHENTICATED
-
-    Request Body (CreateOrderDto):
-      items                    | OrderItemDto[] | REQUIRED | @ArrayMinSize(1), @ValidateNested
-      items[].product_id       | number         | REQUIRED | @IsNumber
-      items[].quantity          | number         | REQUIRED | @Min(1)
-      shipping_address          | string         | REQUIRED | @MaxLength(500)
-      shipping_phone            | string         | REQUIRED | @MaxLength(20)
-      shipping_email            | string         | optional | @MaxLength(150)
-      payment_method            | string         | optional | @MaxLength(50), default: COD
-      coupon_code               | string         | optional | @MaxLength(50)
-      notes                     | string         | optional | @MaxLength(500)
-
-    Business Flow (TRANSACTIONAL â€” QueryRunner):
-      1. createQueryRunner() â†’ connect() â†’ startTransaction()
-      2. FOR EACH item:
-        a. Find Product (must be ACTIVE) â†’ 404 if not found
-        b. unitPrice = discount_price || price
-        c. itemTotal = unitPrice * quantity
-        d. Accumulate totalAmount
-      3. FOR EACH item â†’ inventoryService.reserveStock(product_id, quantity)
-        â†’ 400 if insufficient stock
-        â†’ Track reserved items for compensation
-      4. Generate order_number: "MM-{base36_timestamp}-{random4}"
-      5. Create Order record (status=PENDING)
-      6. Create OrderStatusHistory (to_status=PENDING, note="Order created")
-      7. commitTransaction()
-      8. EMIT EVENT: order.created { orderId, orderNumber, userId, totalAmount }
-      9. Return saved Order
-
-      ON ERROR:
-        â†’ rollbackTransaction()
-        â†’ FOR EACH reserved â†’ inventoryService.releaseStock() (compensation)
-        â†’ Log compensation failures
-        â†’ Re-throw error
-      FINALLY:
-        â†’ queryRunner.release()
-
-    DB Operations: SELECT products; UPDATE inventory; INSERT orders; INSERT order_items; INSERT order_status_history
-    Events: order.created
-    Side Effects: NotificationsService creates notification
-
-  ---
-
-  API: GET /api/v1/orders
-    Auth: JWT | Roles: ADMIN, MANAGER
-    Query: page, limit, sortBy, sortOrder, status?
-    Relations: user, items, items.product
-
-  API: GET /api/v1/orders/my
-    Auth: JWT | Returns current user's orders with pagination
-
-  API: GET /api/v1/orders/:id
-    Auth: JWT
-    Relations: items, items.product, user, status_history, status_history.changed_by
-
-  ---
-
-  API: PATCH /api/v1/orders/:id/status
-    Auth: JWT | Roles: ADMIN, MANAGER
-
-    Request Body (UpdateOrderStatusDto):
-      status | OrderStatus | REQUIRED | @IsEnum(OrderStatus)
-      note   | string      | optional | @IsString
-
-    Business Flow:
-      1. Find order with items â†’ 404
-      2. Validate state machine transition â†’ 400 if invalid
-      3. Update status, save
-      4. Log to order_status_history
-      5. If status=DELIVERED â†’ FOR EACH item â†’ confirmStockDeduction()
-      6. EMIT: order.status_changed { orderId, orderNumber, fromStatus, toStatus }
-
-    Events: order.status_changed
-
-  ---
-
-  API: POST /api/v1/orders/:id/cancel
-    Auth: JWT
-    Body: reason? (string)
-
-    Business Flow (TRANSACTIONAL â€” QueryRunner):
-      1. startTransaction()
-      2. Find order â†’ 404; Validate CANCELLED is valid transition â†’ 400
-      3. Set status=CANCELLED, cancelled_reason
-      4. Log to order_status_history
-      5. commitTransaction()
-      6. FOR EACH item â†’ inventoryService.releaseStock()
-      7. EMIT: order.cancelled { orderId, orderNumber }
-
-    Events: order.cancelled
-
-  ========================================
-  MODULE: PAYMENTS
-  Controller: PaymentsController
-  Route Prefix: /payments
-  Gateway: SSLCommerz (Bangladesh)
-  ========================================
-
-  API: POST /api/v1/payments/initiate/:orderId
-    Auth: JWT
-    Path: orderId (number)
-    Flow: Validate order is PENDING + belongs to user â†’ Create Payment record â†’ Init SSLCommerz â†’ Return payment_url
-    DB: SELECT orders; SELECT payments; INSERT payments; UPDATE payments
-    Edge Cases: Not PENDING â†’ 400; Already paid â†’ 400; SSLCommerz fail â†’ 400
-
-  API: POST /api/v1/payments/success â€” PUBLIC (gateway callback)
-    Flow (TRANSACTIONAL): Find payment by tran_id â†’ Idempotent check â†’ Set SUCCESS + paid_at â†’ Set order CONFIRMED â†’ Commit â†’ EMIT payment.success
-    Events: payment.success { orderId, orderNumber, transactionId, amount }
-
-  API: POST /api/v1/payments/fail â€” PUBLIC. Sets payment FAILED (only if PENDING)
-  API: POST /api/v1/payments/cancel â€” PUBLIC. Sets payment CANCELLED (only if PENDING)
-  API: POST /api/v1/payments/ipn â€” PUBLIC. Same as success handler
-  API: GET /api/v1/payments/order/:orderId â€” JWT. Returns payment for an order
-
-  ========================================
-  MODULE: DELIVERY
-  Controller: DeliveryController
-  Route Prefix: /deliveries
-  ========================================
-
-  API: POST /api/v1/deliveries/assign
-    Auth: JWT | Roles: ADMIN, MANAGER
-    Body: order_id (number), agent_id (number)
-    Flow: Find order â†’ Find agent (must be DELIVERY_AGENT) â†’ Create/update delivery â†’ EMIT delivery.assigned
-
-  API: PATCH /api/v1/deliveries/:id/accept â€” JWT | DELIVERY_AGENT. Sets ACCEPTED + accepted_at
-  API: PATCH /api/v1/deliveries/:id/pickup â€” JWT | DELIVERY_AGENT. Sets PICKED_UP + picked_up_at. Updates orderâ†’OUT_FOR_DELIVERY. EMITS delivery.status_changed
-  API: PATCH /api/v1/deliveries/:id/deliver â€” JWT | DELIVERY_AGENT. Sets DELIVERED + delivered_at. Updates orderâ†’DELIVERED. EMITS delivery.status_changed
-  API: GET /api/v1/deliveries/my â€” JWT | DELIVERY_AGENT. Agent's deliveries
-  API: GET /api/v1/deliveries/order/:orderId â€” JWT. Delivery info for order
-
-  ========================================
-  MODULE: TRACKING (REST + WebSocket)
-  Controller: TrackingController (/tracking)
-  Gateway: TrackingGateway (namespace /tracking)
-  ========================================
-
-  API: POST /api/v1/tracking/:deliveryId/update â€” JWT | DELIVERY_AGENT. Body: { latitude, longitude }. Creates tracking log
-  API: GET /api/v1/tracking/:deliveryId/live â€” JWT. Latest tracking log
-  API: GET /api/v1/tracking/:deliveryId/history â€” JWT. All tracking logs ASC
-
-  WebSocket Events:
-    Connection: JWT verified via Authorization header or auth.token
-    track_order (Clientâ†’Server): { orderId } â†’ joins room order_{orderId}
-    update_location (Agentâ†’Serverâ†’Clients): { deliveryId, orderId, latitude, longitude } â†’ saves to DB â†’ broadcasts location_update to room
-
-  ========================================
-  MODULE: COUPONS
-  Controller: CouponsController
-  Route Prefix: /coupons
-  ========================================
-
-  API: POST /api/v1/coupons â€” JWT | ADMIN
-    Body (CreateCouponDto):
-      code               | string | REQUIRED | @MaxLength(50), auto-uppercased
-      description        | string | optional
-      discount_type      | string | REQUIRED | @IsIn(['PERCENTAGE','FIXED'])
-      discount_value     | number | REQUIRED | @Min(0)
-      min_order_amount   | number | optional | @Min(0)
-      max_discount_amount| number | optional | @Min(0)
-      usage_limit        | number | optional | @Min(1)
-      per_user_limit     | number | optional | @Min(1)
-      valid_from         | string | REQUIRED | @IsDateString
-      valid_until        | string | REQUIRED | @IsDateString
-      is_active          | boolean| optional
-
-  API: GET /api/v1/coupons â€” JWT | ADMIN, MANAGER
-  API: PATCH /api/v1/coupons/:id â€” JWT | ADMIN
-  API: DELETE /api/v1/coupons/:id â€” JWT | ADMIN (hard delete)
-
-  API: POST /api/v1/coupons/validate â€” JWT
-    Body (ValidateCouponDto): code (string, REQUIRED), order_amount (number, REQUIRED, @Min(0))
-    Flow: Find active coupon â†’ Check date validity â†’ Check global usage limit â†’ Check min order â†’ Check per-user limit â†’ Calculate discount (PERCENTAGE capped by max_discount, or FIXED) â†’ Return { valid, discount_amount, final_amount }
-
-  ========================================
-  MODULE: REVIEWS
-  Controller: ReviewsController
-  Route Prefix: /reviews
-  ========================================
-
-  API: POST /api/v1/reviews â€” JWT
-    Body (CreateReviewDto):
-      product_id | number | REQUIRED
-      rating     | number | REQUIRED | @Min(1), @Max(5)
-      comment    | string | optional
-    Flow: Check duplicate â†’ 409 if exists â†’ Create â†’ Recalculate product AVG(rating) + COUNT â†’ Update products.average_rating + total_reviews
-
-  API: GET /api/v1/reviews/product/:productId â€” PUBLIC. Paginated. User info sanitized (id, name, avatar only)
-  API: PATCH /api/v1/reviews/:id â€” JWT. Own review only. Triggers rating recalc
-  API: DELETE /api/v1/reviews/:id â€” JWT. Own review only. Triggers rating recalc
-  API: DELETE /api/v1/reviews/:id/admin â€” JWT | ADMIN. Bypasses ownership
-
-  ========================================
-  MODULE: SEARCH
-  Controller: SearchController
-  Route Prefix: /search
-  ========================================
-
-  API: GET /api/v1/search â€” PUBLIC
-    Query: q (search term), page, limit
-    Flow: ILIKE search on products (name, description, sku) + categories (name, description). Products sorted by rating then reviews. Returns { products: {data,meta}, categories: [...] }
-
-  ========================================
-  MODULE: NOTIFICATIONS
-  Controller: NotificationsController
-  Route Prefix: /notifications
-  ========================================
-
-  API: GET /api/v1/notifications â€” JWT. Paginated, newest first
-  API: GET /api/v1/notifications/unread-count â€” JWT. Returns count number
-  API: PATCH /api/v1/notifications/:id/read â€” JWT. Mark single as read
-  API: PATCH /api/v1/notifications/read-all â€” JWT. Mark all as read
-
-  ========================================
-  MODULE: ADMIN ANALYTICS
-  Controller: AdminController
-  Route Prefix: /admin/analytics
-  CLASS-LEVEL: ADMIN ONLY
-  ========================================
-
-  API: GET /api/v1/admin/analytics/sales â€” Query: period (daily|weekly|monthly). Returns [{date, total_orders, revenue}]
-  API: GET /api/v1/admin/analytics/revenue â€” Returns {total_revenue, pending_revenue, total_orders, total_users, total_products}
-  API: GET /api/v1/admin/analytics/orders â€” Returns [{status, count}]
-  API: GET /api/v1/admin/analytics/low-stock â€” Query: threshold (default:10). Products where available <= threshold
-  API: GET /api/v1/admin/analytics/top-products â€” Query: limit (default:10). Returns [{product_id, product_name, total_sold, total_revenue}]
-
-  ========================================
-  MODULE: PRODUCT IMAGES
-  Controller: ProductImagesController
-  Route Prefix: /product-images
-  ========================================
-
-  API: POST /api/v1/product-images/:productId â€” JWT. Content-Type: multipart/form-data. Field: file. Stores in DB (bytea) or cloud based on IMAGE_STORAGE env
-  API: GET /api/v1/product-images/:productId â€” JWT. All images for product
-  API: DELETE /api/v1/product-images/:id â€” JWT. Delete image
-
-  ========================================
-  MODULE: EMAIL (Service only, no controller)
-  ========================================
-
-  Methods:
-    sendWelcomeEmail(to, name)                    â€” Triggered on signup
-    sendPasswordResetEmail(to, name, resetUrl)     â€” Triggered on forgot-password
-    sendOrderConfirmationEmail(to, name, num, amt) â€” Available for order confirm
-    sendPaymentSuccessEmail(to, name, num, amt)    â€” Available for payment success
-    sendDeliveryUpdateEmail(to, name, num, status) â€” Available for delivery updates
-    sendLoginNotice(to, name)                      â€” Available (not currently wired)
+  # | Method | URL                                     | Module          | Auth    | Roles
+  --|--------|------------------------------------------|-----------------|---------|------------------
+  AUTHENTICATION (6 APIs)
+   1 | POST   | /api/v1/auth/signup                     | Authentication  | PUBLIC  | -
+   2 | POST   | /api/v1/auth/login                      | Authentication  | PUBLIC  | -
+   3 | POST   | /api/v1/auth/refresh                    | Authentication  | PUBLIC  | -
+   4 | POST   | /api/v1/auth/logout                     | Authentication  | JWT     | ANY
+   5 | POST   | /api/v1/auth/forgot-password             | Authentication  | PUBLIC  | -
+   6 | POST   | /api/v1/auth/reset-password              | Authentication  | PUBLIC  | -
+
+  USERS (5 APIs)
+   7 | GET    | /api/v1/users/profile                   | Users           | JWT     | ANY
+   8 | PATCH  | /api/v1/users/profile                   | Users           | JWT     | ANY
+   9 | GET    | /api/v1/users                           | Users           | JWT     | ADMIN,MANAGER
+  10 | GET    | /api/v1/users/:id                       | Users           | JWT     | ADMIN
+  11 | PATCH  | /api/v1/users/:id/status                | Users           | JWT     | ADMIN
+  12 | PATCH  | /api/v1/users/:id/role                  | Users           | JWT     | SUPER_ADMIN
+
+  PRODUCTS (6 APIs)
+  13 | POST   | /api/v1/products                        | Products        | JWT     | ADMIN,MANAGER
+  14 | GET    | /api/v1/products                        | Products        | PUBLIC  | -
+  15 | GET    | /api/v1/products/:id                    | Products        | PUBLIC  | -
+  16 | PATCH  | /api/v1/products/:id                    | Products        | JWT     | ADMIN,MANAGER
+  17 | DELETE | /api/v1/products/:id                    | Products        | JWT     | ADMIN,MANAGER
+  18 | PATCH  | /api/v1/products/:id/restore            | Products        | JWT     | ADMIN
+
+  CATEGORIES (6 APIs)
+  19 | POST   | /api/v1/categories                      | Categories      | JWT     | ADMIN
+  20 | GET    | /api/v1/categories                      | Categories      | PUBLIC  | -
+  21 | GET    | /api/v1/categories/tree                 | Categories      | PUBLIC  | -
+  22 | GET    | /api/v1/categories/:id                  | Categories      | PUBLIC  | -
+  23 | PATCH  | /api/v1/categories/:id                  | Categories      | JWT     | ADMIN
+  24 | DELETE | /api/v1/categories/:id                  | Categories      | JWT     | ADMIN
+  25 | GET    | /api/v1/categories/:id/products         | Categories      | PUBLIC  | -
+
+  INVENTORY (3 APIs)
+  26 | POST   | /api/v1/inventory                       | Inventory       | JWT     | ADMIN,MANAGER
+  27 | GET    | /api/v1/inventory/product/:id           | Inventory       | JWT     | ADMIN,MANAGER
+  28 | PATCH  | /api/v1/inventory/:id                   | Inventory       | JWT     | ADMIN,MANAGER
+
+  PRODUCT IMAGES (3 APIs)
+  29 | POST   | /api/v1/product-images/:productId       | ProductImages   | JWT     | ANY
+  30 | GET    | /api/v1/product-images/:productId       | ProductImages   | JWT     | ANY
+  31 | DELETE | /api/v1/product-images/:id              | ProductImages   | JWT     | ANY
+
+  CART (5 APIs)
+  32 | GET    | /api/v1/cart                            | Cart            | JWT     | ANY
+  33 | POST   | /api/v1/cart/items                      | Cart            | JWT     | ANY
+  34 | PATCH  | /api/v1/cart/items/:id                  | Cart            | JWT     | ANY
+  35 | DELETE | /api/v1/cart/items/:id                  | Cart            | JWT     | ANY
+  36 | DELETE | /api/v1/cart                            | Cart            | JWT     | ANY
+
+  ORDERS (5 APIs)
+  37 | POST   | /api/v1/orders                          | Orders          | JWT     | ANY
+  38 | GET    | /api/v1/orders                          | Orders          | JWT     | ADMIN,MANAGER
+  39 | GET    | /api/v1/orders/my                       | Orders          | JWT     | ANY
+  40 | GET    | /api/v1/orders/:id                      | Orders          | JWT     | ANY
+  41 | PATCH  | /api/v1/orders/:id/status               | Orders          | JWT     | ADMIN,MANAGER
+  42 | POST   | /api/v1/orders/:id/cancel               | Orders          | JWT     | ANY
+
+  PAYMENTS (6 APIs)
+  43 | POST   | /api/v1/payments/initiate/:orderId      | Payments        | JWT     | ANY
+  44 | POST   | /api/v1/payments/success                | Payments        | PUBLIC  | -
+  45 | POST   | /api/v1/payments/fail                   | Payments        | PUBLIC  | -
+  46 | POST   | /api/v1/payments/cancel                 | Payments        | PUBLIC  | -
+  47 | POST   | /api/v1/payments/ipn                    | Payments        | PUBLIC  | -
+  48 | GET    | /api/v1/payments/order/:orderId         | Payments        | JWT     | ANY
+
+  DELIVERY (6 APIs)
+  49 | POST   | /api/v1/deliveries/assign               | Delivery        | JWT     | ADMIN,MANAGER
+  50 | PATCH  | /api/v1/deliveries/:id/accept           | Delivery        | JWT     | DELIVERY_AGENT
+  51 | PATCH  | /api/v1/deliveries/:id/pickup           | Delivery        | JWT     | DELIVERY_AGENT
+  52 | PATCH  | /api/v1/deliveries/:id/deliver          | Delivery        | JWT     | DELIVERY_AGENT
+  53 | GET    | /api/v1/deliveries/my                   | Delivery        | JWT     | DELIVERY_AGENT
+  54 | GET    | /api/v1/deliveries/order/:orderId       | Delivery        | JWT     | ANY
+
+  TRACKING (3 APIs)
+  55 | POST   | /api/v1/tracking/:deliveryId/update     | Tracking        | JWT     | DELIVERY_AGENT
+  56 | GET    | /api/v1/tracking/:deliveryId/live       | Tracking        | JWT     | ANY
+  57 | GET    | /api/v1/tracking/:deliveryId/history    | Tracking        | JWT     | ANY
+
+  NOTIFICATIONS (4 APIs)
+  58 | GET    | /api/v1/notifications                   | Notifications   | JWT     | ANY
+  59 | GET    | /api/v1/notifications/unread-count      | Notifications   | JWT     | ANY
+  60 | PATCH  | /api/v1/notifications/:id/read          | Notifications   | JWT     | ANY
+  61 | PATCH  | /api/v1/notifications/read-all          | Notifications   | JWT     | ANY
+
+  COUPONS (5 APIs)
+  62 | POST   | /api/v1/coupons                         | Coupons         | JWT     | ADMIN
+  63 | GET    | /api/v1/coupons                         | Coupons         | JWT     | ADMIN,MANAGER
+  64 | POST   | /api/v1/coupons/validate                | Coupons         | JWT     | ANY
+  65 | PATCH  | /api/v1/coupons/:id                     | Coupons         | JWT     | ADMIN
+  66 | DELETE | /api/v1/coupons/:id                     | Coupons         | JWT     | ADMIN
+
+  REVIEWS (5 APIs)
+  67 | POST   | /api/v1/reviews                         | Reviews         | JWT     | ANY
+  68 | GET    | /api/v1/reviews/product/:productId      | Reviews         | PUBLIC  | -
+  69 | PATCH  | /api/v1/reviews/:id                     | Reviews         | JWT     | ANY (owner)
+  70 | DELETE | /api/v1/reviews/:id                     | Reviews         | JWT     | ANY (owner)
+  71 | DELETE | /api/v1/reviews/:id/admin               | Reviews         | JWT     | ADMIN
+
+  SEARCH (1 API)
+  72 | GET    | /api/v1/search?q=                       | Search          | PUBLIC  | -
+
+  ADMIN ANALYTICS (5 APIs)
+  73 | GET    | /api/v1/admin/analytics/sales           | Admin           | JWT     | ADMIN
+  74 | GET    | /api/v1/admin/analytics/revenue         | Admin           | JWT     | ADMIN
+  75 | GET    | /api/v1/admin/analytics/orders          | Admin           | JWT     | ADMIN
+  76 | GET    | /api/v1/admin/analytics/low-stock       | Admin           | JWT     | ADMIN
+  77 | GET    | /api/v1/admin/analytics/top-products    | Admin           | JWT     | ADMIN
+
+  === NEW ENTERPRISE APIs ===
+
+  BRANDS (5 APIs)
+  78 | POST   | /api/v1/brands                          | Brands          | JWT     | ADMIN,SUPER_ADMIN
+  79 | GET    | /api/v1/brands                          | Brands          | PUBLIC  | -
+  80 | GET    | /api/v1/brands/:id                      | Brands          | PUBLIC  | -
+  81 | PATCH  | /api/v1/brands/:id                      | Brands          | JWT     | ADMIN,SUPER_ADMIN
+  82 | DELETE | /api/v1/brands/:id                      | Brands          | JWT     | ADMIN,SUPER_ADMIN
+
+  TAGS (3 APIs)
+  83 | POST   | /api/v1/tags                            | Tags            | JWT     | ADMIN,SUPER_ADMIN
+  84 | GET    | /api/v1/tags                            | Tags            | PUBLIC  | -
+  85 | DELETE | /api/v1/tags/:id                        | Tags            | JWT     | ADMIN,SUPER_ADMIN
+
+  WAREHOUSES (4 APIs)
+  86 | POST   | /api/v1/warehouses                      | Warehouses      | JWT     | ADMIN,SUPER_ADMIN
+  87 | GET    | /api/v1/warehouses                      | Warehouses      | JWT     | ADMIN,SUPER_ADMIN
+  88 | GET    | /api/v1/warehouses/:id                  | Warehouses      | JWT     | ADMIN,SUPER_ADMIN
+  89 | PATCH  | /api/v1/warehouses/:id                  | Warehouses      | JWT     | ADMIN,SUPER_ADMIN
+
+  SUPPLIERS (5 APIs)
+  90 | POST   | /api/v1/suppliers                       | Suppliers       | JWT     | ADMIN,MANAGER
+  91 | GET    | /api/v1/suppliers                       | Suppliers       | JWT     | ADMIN,MANAGER
+  92 | GET    | /api/v1/suppliers/:id                   | Suppliers       | JWT     | ADMIN,MANAGER
+  93 | PATCH  | /api/v1/suppliers/:id                   | Suppliers       | JWT     | ADMIN,MANAGER
+  94 | DELETE | /api/v1/suppliers/:id                   | Suppliers       | JWT     | ADMIN,MANAGER
+
+  PURCHASE ORDERS (4 APIs)
+  95 | POST   | /api/v1/purchase-orders                 | PurchaseOrders  | JWT     | ADMIN,MANAGER
+  96 | GET    | /api/v1/purchase-orders                 | PurchaseOrders  | JWT     | ADMIN,MANAGER
+  97 | GET    | /api/v1/purchase-orders/:id             | PurchaseOrders  | JWT     | ADMIN,MANAGER
+  98 | PATCH  | /api/v1/purchase-orders/:id/status      | PurchaseOrders  | JWT     | ADMIN,MANAGER
+
+  USER ADDRESSES (5 APIs)
+  99 | POST   | /api/v1/addresses                       | UserAddresses   | JWT     | ANY
+ 100 | GET    | /api/v1/addresses                       | UserAddresses   | JWT     | ANY
+ 101 | PATCH  | /api/v1/addresses/:id                   | UserAddresses   | JWT     | ANY
+ 102 | PATCH  | /api/v1/addresses/:id/default           | UserAddresses   | JWT     | ANY
+ 103 | DELETE | /api/v1/addresses/:id                   | UserAddresses   | JWT     | ANY
+
+  WISHLISTS (3 APIs)
+ 104 | GET    | /api/v1/wishlists                       | Wishlists       | JWT     | ANY
+ 105 | POST   | /api/v1/wishlists                       | Wishlists       | JWT     | ANY
+ 106 | DELETE | /api/v1/wishlists/:productId            | Wishlists       | JWT     | ANY
+
+  SETTINGS (2 APIs)
+ 107 | GET    | /api/v1/settings                        | Settings        | JWT     | ADMIN,SUPER_ADMIN
+ 108 | PATCH  | /api/v1/settings                        | Settings        | JWT     | ADMIN,SUPER_ADMIN
+
+  WEBSOCKET (namespace: /tracking)
+  WS1 | track_order    | Client joins order_${orderId} room for live tracking
+  WS2 | update_location| Agent sends {deliveryId, orderId, lat, lng} -> broadcasts to room
 
   ================================================================================
-  3. DATABASE SCHEMA â€” ALL 17 ENTITIES
+  3. DATABASE SCHEMA (32 Tables â€” Current State)
   ================================================================================
 
   TABLE: users
-    id                    | int PK auto
-    full_name             | varchar(100) nullable
-    email                 | varchar(150) unique nullable INDEX
-    phone                 | varchar(20) unique NOT NULL INDEX
-    password              | varchar NOT NULL (select:false)
-    role                  | enum(Role) default:USER INDEX
-    status                | enum(AccountStatus) default:ACTIVE INDEX
-    address               | varchar(500) nullable
-    gender                | varchar(20) nullable
-    avatar_url            | varchar(500) nullable
-    refresh_token         | varchar nullable (select:false)
-    password_reset_token  | varchar nullable (select:false)
-    password_reset_expires| timestamp nullable (select:false)
-    created_at            | timestamp auto
-    updated_at            | timestamp auto
-    deleted_at            | timestamp nullable (SOFT DELETE)
+    id               | int PK auto
+    full_name        | varchar(100) nullable
+    email            | varchar(150) unique INDEX nullable
+    phone            | varchar(20) unique INDEX
+    password         | varchar select:false
+    role             | enum(Role) default:USER INDEX
+    status           | enum(AccountStatus) default:ACTIVE INDEX
+    address          | varchar(500) nullable
+    gender           | varchar(20) nullable
+    avatar_url       | varchar(500) nullable
+    refresh_token    | varchar select:false nullable
+    password_reset_token   | varchar select:false nullable
+    password_reset_expires | timestamp select:false nullable
+    created_at/updated_at/deleted_at(soft)
 
   TABLE: products
-    id              | int PK auto
-    name            | varchar(255) NOT NULL INDEX
-    description     | text nullable
-    price           | decimal(10,2) NOT NULL
-    discount_price  | decimal(10,2) nullable
-    sku             | varchar(100) unique NOT NULL
-    category_id     | int FKâ†’categories.id nullable INDEX
-    weight          | decimal(8,2) nullable
-    status          | varchar(20) default:'ACTIVE' INDEX
-    is_featured     | boolean default:false
-    average_rating  | decimal(3,2) default:0
-    total_reviews   | int default:0
-    created_at/updated_at/deleted_at (SOFT DELETE)
+    id               | int PK auto
+    name             | varchar(255) INDEX
+    slug             | varchar(255) unique INDEX nullable     [NEW]
+    description      | text nullable
+    price            | decimal(10,2)
+    discount_price   | decimal(10,2) nullable
+    sku              | varchar(100) unique
+    category_id      | int FK->categories.id nullable INDEX
+    brand_id         | int FK->brands.id nullable INDEX       [NEW]
+    weight           | decimal(8,2) nullable
+    cost_price       | decimal(10,2) nullable                 [NEW]
+    tax_id           | int nullable                           [NEW]
+    status           | varchar(20) default:ACTIVE INDEX
+    is_featured      | boolean default:false
+    average_rating   | decimal(3,2) default:0
+    total_reviews    | int default:0
+    meta_title       | varchar(255) nullable                  [NEW]
+    meta_description | text nullable                          [NEW]
+    keywords         | text nullable                          [NEW]
+    created_at/updated_at/deleted_at(soft)
+    Relations: images[], inventory[], variants[]
 
-  TABLE: categories
-    id          | int PK
-    name        | varchar(100)
-    slug        | varchar(100) unique
-    description | text nullable
-    image_url   | varchar(500) nullable
-    is_active   | boolean default:true
-    sort_order  | int default:0
-    parent_id   | int FKâ†’categories.id nullable onDelete:SET NULL
+  TABLE: product_variants [NEW]
+    id               | int PK auto
+    product_id       | int FK->products.id onDelete:CASCADE INDEX
+    sku              | varchar(100) unique INDEX
+    barcode          | varchar(100) unique nullable
+    price            | decimal(10,2)
+    discount_price   | decimal(10,2) nullable
+    cost_price       | decimal(10,2) nullable
+    weight           | decimal(8,2) nullable
+    status           | varchar(20) default:ACTIVE
+    is_default       | boolean default:false
+    sort_order       | int default:0
+    created_at/updated_at
+    Relations: attribute_values[]
+
+  TABLE: product_attributes [NEW]
+    id               | int PK auto
+    name             | varchar(100) unique
+    display_name     | varchar(100) nullable
+    created_at
+    Relations: values[]
+
+  TABLE: product_attribute_values [NEW]
+    id               | int PK auto
+    attribute_id     | int FK->product_attributes.id onDelete:CASCADE INDEX
+    value            | varchar(255)
+    UNIQUE(attribute_id, value)
+
+  TABLE: product_variant_attribute_values [NEW]
+    id                | int PK auto
+    variant_id        | int FK->product_variants.id onDelete:CASCADE
+    attribute_value_id| int FK->product_attribute_values.id onDelete:CASCADE
+    UNIQUE(variant_id, attribute_value_id)
+
+  TABLE: brands [NEW]
+    id        | int PK auto
+    name      | varchar(100)
+    slug      | varchar(100) unique INDEX
+    logo_url  | varchar(500) nullable
+    description| text nullable
+    website   | varchar(255) nullable
+    is_active | boolean default:true
     created_at/updated_at
 
+  TABLE: tags [NEW]
+    id        | int PK auto
+    name      | varchar(100)
+    slug      | varchar(100) unique INDEX
+    created_at
+
+  TABLE: product_tags [NEW]
+    id         | int PK auto
+    product_id | int FK->products.id onDelete:CASCADE
+    tag_id     | int FK->tags.id onDelete:CASCADE
+    UNIQUE(product_id, tag_id)
+
+  TABLE: categories
+    id          | int PK auto
+    name        | varchar(100)
+    slug        | varchar(100) unique INDEX
+    description | text nullable
+    image_url   | varchar(500) nullable
+    parent_id   | int FK->categories.id self-ref nullable INDEX
+    sort_order  | int default:0
+    is_active   | boolean default:true
+    created_at/updated_at
+
+  TABLE: product_images
+    id         | int PK auto
+    product_id | int FK->products.id onDelete:CASCADE
+    variant_id | int FK->product_variants.id onDelete:CASCADE nullable INDEX [NEW]
+    image_data | bytea nullable
+    image_url  | varchar nullable
+    mime_type  | varchar
+    sort_order | int default:0                               [NEW]
+    alt_text   | varchar(255) nullable                       [NEW]
+    created_at
+
   TABLE: inventory
-    id                  | int PK
-    product_id          | int FKâ†’products.id INDEX onDelete:CASCADE
-    store_id            | int default:1
+    id                  | int PK auto
+    product_id          | int FK->products.id onDelete:CASCADE INDEX nullable
+    variant_id          | int FK->product_variants.id onDelete:CASCADE INDEX nullable [NEW]
+    warehouse_id        | int FK->warehouses.id nullable INDEX                         [NEW]
+    store_id            | int default:1 (legacy compat)
     stock               | int default:0
     reserved_stock      | int default:0
     low_stock_threshold | int default:10
-    status              | varchar(20) default:'IN_STOCK'
-    version             | int default:0
+    status              | varchar(20) default:IN_STOCK
+    version             | int default:0 unsigned
     updated_at
 
-  TABLE: carts
-    id      | int PK
-    user_id | int FKâ†’users.id onDelete:CASCADE
+  TABLE: warehouses [NEW]
+    id        | int PK auto
+    name      | varchar(100)
+    code      | varchar(20) unique INDEX
+    location  | varchar(255) nullable
+    address   | text nullable
+    is_active | boolean default:true
+    created_at
+
+  TABLE: stock_movements [NEW]
+    id              | int PK auto
+    variant_id      | int FK->product_variants.id onDelete:CASCADE INDEX
+    warehouse_id    | int FK->warehouses.id
+    type            | varchar(20) INDEX (PURCHASE/SALE/RETURN/ADJUSTMENT/DAMAGE)
+    quantity        | int
+    reference_type  | varchar(50) nullable
+    reference_id    | int nullable
+    notes           | text nullable
+    created_by      | int FK->users.id nullable
+    created_at
+
+  TABLE: suppliers [NEW]
+    id              | int PK auto
+    name            | varchar(200)
+    phone           | varchar(20) nullable
+    email           | varchar(150) nullable
+    address         | text nullable
+    contact_person  | varchar(100) nullable
+    is_active       | boolean default:true
     created_at/updated_at
 
+  TABLE: purchase_orders [NEW]
+    id          | int PK auto
+    po_number   | varchar(50) unique INDEX
+    supplier_id | int FK->suppliers.id
+    status      | varchar(20) default:DRAFT
+    total_amount| decimal(12,2) default:0
+    notes       | text nullable
+    ordered_at  | timestamp nullable
+    received_at | timestamp nullable
+    created_by  | int FK->users.id nullable
+    created_at/updated_at
+    Relations: items[]
+
+  TABLE: purchase_order_items [NEW]
+    id                | int PK auto
+    purchase_order_id | int FK->purchase_orders.id onDelete:CASCADE
+    variant_id        | int FK->product_variants.id
+    quantity          | int
+    unit_cost         | decimal(10,2)
+    received_quantity | int default:0
+    total_cost        | decimal(12,2) nullable
+
+  TABLE: carts
+    id         | int PK auto
+    user_id    | int FK->users.id onDelete:CASCADE unique INDEX
+    created_at/updated_at
+    Relations: items[]
+
   TABLE: cart_items
-    id         | int PK
-    cart_id    | int FKâ†’carts.id onDelete:CASCADE
-    product_id | int FKâ†’products.id onDelete:CASCADE (eager)
+    id         | int PK auto
+    cart_id    | int FK->carts.id onDelete:CASCADE
+    product_id | int FK->products.id onDelete:CASCADE (eager)
+    variant_id | int FK->product_variants.id onDelete:CASCADE nullable [NEW]
     quantity   | int default:1
     unit_price | decimal(10,2)
 
   TABLE: orders
-    id               | int PK
+    id               | int PK auto
     order_number     | varchar(50) unique INDEX
-    user_id          | int FKâ†’users.id onDelete:SET NULL INDEX
+    user_id          | int FK->users.id onDelete:SET NULL INDEX
     status           | enum(OrderStatus) default:PENDING INDEX
     total_amount     | decimal(12,2) default:0
     discount_amount  | decimal(12,2) default:0
     delivery_charge  | decimal(12,2) default:0
     final_amount     | decimal(12,2) default:0
-    shipping_address | varchar(500) NOT NULL
-    shipping_phone   | varchar(20) NOT NULL
+    shipping_address | varchar(500)
+    shipping_phone   | varchar(20)
     shipping_email   | varchar(150) nullable
-    payment_method   | varchar(50) default:'COD'
+    payment_method   | varchar(50) default:COD
     coupon_code      | varchar(50) nullable
     notes            | text nullable
     cancelled_reason | text nullable
     created_at/updated_at
+    Relations: items[], status_history[]
 
   TABLE: order_items
-    id           | int PK
-    order_id     | int FKâ†’orders.id onDelete:CASCADE INDEX
-    product_id   | int FKâ†’products.id onDelete:SET NULL INDEX (eager)
-    product_name | varchar(255) â€” snapshot
+    id           | int PK auto
+    order_id     | int FK->orders.id onDelete:CASCADE INDEX
+    product_id   | int FK->products.id onDelete:SET NULL INDEX (eager)
+    variant_id   | int FK->product_variants.id onDelete:SET NULL INDEX nullable [NEW]
+    product_name | varchar(255)
+    variant_sku  | varchar(100) nullable                                        [NEW]
     quantity     | int
     unit_price   | decimal(10,2)
     total_price  | decimal(12,2)
 
   TABLE: order_status_history
-    id         | int PK
-    order_id   | int FKâ†’orders.id onDelete:CASCADE
-    from_status| enum(OrderStatus) nullable
-    to_status  | enum(OrderStatus) NOT NULL
-    changed_by | int FKâ†’users.id onDelete:SET NULL
-    note       | text nullable
+    id          | int PK auto
+    order_id    | int FK->orders.id onDelete:CASCADE INDEX
+    from_status | enum(OrderStatus) nullable
+    to_status   | enum(OrderStatus)
+    changed_by  | int FK->users.id nullable
+    note        | text nullable
     created_at
 
   TABLE: payments
-    id               | int PK
-    order_id         | int FKâ†’orders.id OneToOne onDelete:CASCADE
-    transaction_id   | varchar(100) unique INDEX
-    amount           | decimal(12,2)
-    currency         | varchar(10) default:'BDT'
-    status           | enum(PaymentStatus) default:PENDING
-    payment_method   | varchar(50) nullable
-    gateway_response | jsonb nullable
-    gateway_url      | varchar(500) nullable
-    paid_at          | timestamp nullable
-    created_at
+    id              | int PK auto
+    order_id        | int FK->orders.id INDEX
+    user_id         | int FK->users.id
+    amount          | decimal(12,2)
+    currency        | varchar(10) default:BDT
+    status          | enum(PaymentStatus) default:PENDING
+    payment_method  | varchar(50)
+    transaction_id  | varchar(255) unique nullable
+    gateway_response| jsonb nullable
+    created_at/updated_at
 
   TABLE: deliveries
-    id          | int PK
-    order_id    | int FKâ†’orders.id OneToOne onDelete:CASCADE INDEX
-    agent_id    | int FKâ†’users.id onDelete:SET NULL INDEX
-    status      | enum(DeliveryStatus) default:ASSIGNED INDEX
-    assigned_at | timestamp nullable
-    accepted_at | timestamp nullable
-    picked_up_at| timestamp nullable
-    delivered_at| timestamp nullable
-    notes       | text nullable
+    id           | int PK auto
+    order_id     | int FK->orders.id unique INDEX
+    agent_id     | int FK->users.id nullable INDEX
+    status       | enum(DeliveryStatus) default:ASSIGNED INDEX
+    assigned_at/accepted_at/picked_up_at/delivered_at | timestamp nullable
+    notes        | text nullable
     created_at/updated_at
 
   TABLE: tracking_logs
-    id          | int PK
-    delivery_id | int FKâ†’deliveries.id onDelete:CASCADE INDEX
+    id          | int PK auto
+    delivery_id | int FK->deliveries.id onDelete:CASCADE INDEX
     latitude    | decimal(10,7)
     longitude   | decimal(10,7)
     timestamp   | timestamp auto
 
   TABLE: notifications
-    id         | int PK
-    user_id    | int FKâ†’users.id onDelete:CASCADE INDEX
-    type       | varchar(50) â€” order/payment/delivery/system
+    id         | int PK auto
+    user_id    | int FK->users.id onDelete:CASCADE INDEX
+    type       | varchar(50)
     title      | varchar(255)
     message    | text
     is_read    | boolean default:false
@@ -843,43 +512,99 @@
     created_at
 
   TABLE: coupons
-    id                 | int PK
+    id                 | int PK auto
     code               | varchar(50) unique INDEX
     description        | varchar(255) nullable
-    discount_type      | varchar(20) â€” PERCENTAGE/FIXED
+    discount_type      | varchar(20) (PERCENTAGE/FIXED)
     discount_value     | decimal(10,2)
     min_order_amount   | decimal(10,2) default:0
     max_discount_amount| decimal(10,2) nullable
-    usage_limit        | int nullable
+    usage_limit        | int default:100
     used_count         | int default:0
     per_user_limit     | int default:1
-    valid_from         | timestamp
-    valid_until        | timestamp
+    valid_from/valid_until | timestamp
     is_active          | boolean default:true
     created_at/updated_at
 
   TABLE: coupon_usages
-    id        | int PK
-    coupon_id | int FKâ†’coupons.id onDelete:CASCADE
-    user_id   | int FKâ†’users.id onDelete:CASCADE
+    id        | int PK auto
+    coupon_id | int FK->coupons.id onDelete:CASCADE
+    user_id   | int FK->users.id onDelete:CASCADE
     used_at   | timestamp auto
 
   TABLE: reviews
-    id         | int PK
-    user_id    | int FKâ†’users.id onDelete:CASCADE
-    product_id | int FKâ†’products.id onDelete:CASCADE INDEX
+    id         | int PK auto
+    user_id    | int FK->users.id onDelete:CASCADE
+    product_id | int FK->products.id onDelete:CASCADE INDEX
     rating     | int (1-5)
     comment    | text nullable
     created_at/updated_at
     UNIQUE(user_id, product_id)
 
-  TABLE: product_images
-    id         | int PK
-    product_id | int FKâ†’products.id onDelete:CASCADE
-    image_data | bytea nullable (DB storage)
-    image_url  | varchar nullable (cloud storage)
-    mime_type  | varchar NOT NULL
+  TABLE: user_addresses [NEW]
+    id            | int PK auto
+    user_id       | int FK->users.id onDelete:CASCADE INDEX
+    label         | varchar(50) default:Home
+    full_name     | varchar(100) nullable
+    phone         | varchar(20) nullable
+    address_line1 | varchar(255)
+    address_line2 | varchar(255) nullable
+    city          | varchar(100) nullable
+    area          | varchar(100) nullable
+    postal_code   | varchar(20) nullable
+    is_default    | boolean default:false
+    created_at/updated_at
+
+  TABLE: wishlists [NEW]
+    id         | int PK auto
+    user_id    | int FK->users.id onDelete:CASCADE
     created_at
+    Relations: items[]
+
+  TABLE: wishlist_items [NEW]
+    id          | int PK auto
+    wishlist_id | int FK->wishlists.id onDelete:CASCADE
+    product_id  | int FK->products.id onDelete:CASCADE (eager)
+    variant_id  | int FK->product_variants.id onDelete:CASCADE nullable
+    added_at    | timestamp auto
+    UNIQUE(wishlist_id, product_id)
+
+  TABLE: taxes [NEW]
+    id        | int PK auto
+    name      | varchar(100)
+    rate      | decimal(5,2)
+    is_active | boolean default:true
+    created_at
+
+  TABLE: refunds [NEW]
+    id           | int PK auto
+    payment_id   | int FK->payments.id
+    order_id     | int FK->orders.id
+    amount       | decimal(12,2)
+    reason       | text nullable
+    status       | varchar(20) default:PENDING
+    processed_by | int FK->users.id nullable
+    processed_at | timestamp nullable
+    created_at
+
+  TABLE: settings [NEW]
+    id          | int PK auto
+    key         | varchar(100) unique INDEX
+    value       | text
+    type        | varchar(20) default:string
+    description | varchar(500) nullable
+    updated_at
+
+  TABLE: audit_logs [NEW]
+    id          | int PK auto
+    user_id     | int FK->users.id nullable INDEX
+    action      | varchar(50) (CREATE/UPDATE/DELETE/STATUS_CHANGE)
+    entity_type | varchar(50) INDEX
+    entity_id   | int
+    old_values  | jsonb nullable
+    new_values  | jsonb nullable
+    ip_address  | varchar(45) nullable
+    created_at  INDEX
 
   ================================================================================
   4. EVENT FLOW SYSTEM
@@ -902,172 +627,164 @@
   JWT Flow:
     1. User logs in with phone + password
     2. Server returns access_token (15m) + refresh_token (7d)
-    3. Client sends Authorization: Bearer {access_token} on each request
-    4. JwtAuthGuard (global) verifies token, attaches user payload to request
-    5. @Public() routes skip JWT check
-    6. Refresh token is hashed (bcrypt) before DB storage
+    3. Client sends Authorization: Bearer {access_token}
+    4. JwtAuthGuard (global) verifies token, attaches payload to request
+    5. @Public() decorator bypasses auth for public routes
+    6. RolesGuard checks user.role against @Roles() decorator
 
-  Guards:
-    JwtAuthGuard: Global, extracts and verifies JWT from Authorization header
-    RolesGuard: Per-controller/method, checks user.role against @Roles() decorator
-    ThrottlerGuard: Global, rate limits all endpoints (100 req/60s)
-    SUPER_ADMIN bypasses ALL role checks
+  Password Flow:
+    - Signup: bcrypt hash (auto salt rounds)
+    - Forgot password: generate reset token -> store in DB -> email link
+    - Reset password: validate token + expiry -> update password -> clear token
+
+  Security Layers:
+    1. Helmet (security headers)
+    2. CORS (configurable origin)
+    3. ThrottlerGuard (100 req/60s)
+    4. ValidationPipe (whitelist + forbidNonWhitelisted)
+    5. GlobalExceptionFilter (standardized error responses)
+    6. Soft delete (products, users) â€” data never truly lost
+
+  RBAC Hierarchy:
+    SUPER_ADMIN > ADMIN > MANAGER > DELIVERY_AGENT > USER
 
   ================================================================================
   6. BUSINESS WORKFLOWS
   ================================================================================
 
+  PRODUCT CREATE FLOW (Dual-Mode â€” NEW):
+    Simple Mode (backward compatible):
+      1. Receive CreateProductDto WITHOUT variants[]
+      2. Create Product record with slug auto-generation
+      3. Auto-create DEFAULT ProductVariant (sku=product.sku, price=product.price)
+      4. Auto-create "Default/Standard" attribute mapping
+      5. All in QueryRunner transaction
+
+    Multi-Variant Mode:
+      1. Receive CreateProductDto WITH variants[] array
+      2. Create Product record
+      3. FOR EACH variant: create ProductVariant + map attribute_value_ids
+      4. First variant marked as is_default=true
+      5. All in QueryRunner transaction with full rollback
+
   ORDER LIFECYCLE:
-    Cart â†’ POST /orders (PENDING) â†’ Payment/Admin confirms (CONFIRMED) â†’ Processing â†’ OUT_FOR_DELIVERY â†’ DELIVERED
-    At any cancellable stage â†’ CANCELLED (stock released)
-    Stock: reserved on create â†’ confirmed deducted on delivery â†’ released on cancel
+    1. User submits CreateOrderDto with items[{product_id, quantity}]
+    2. QueryRunner transaction begins
+    3. For each item: lookup Product, validate ACTIVE, calculate price
+    4. Reserve stock via atomic SQL (race-condition safe)
+    5. Create Order + OrderItems + StatusHistory
+    6. Commit transaction
+    7. Emit 'order.created' event -> notification created
+    8. On failure: rollback + compensate reserved stock
+
+    Status transitions:
+      PENDING -> CONFIRMED -> PROCESSING -> OUT_FOR_DELIVERY -> DELIVERED
+      Any cancellable state -> CANCELLED (releases reserved stock)
+      DELIVERED -> confirmStockDeduction (actual stock reduction)
 
   PAYMENT LIFECYCLE:
-    POST /payments/initiate â†’ SSLCommerz gateway â†’ callback /payments/success â†’ order CONFIRMED
-    Idempotent: duplicate success calls are safely ignored
+    1. User calls POST /payments/initiate/:orderId
+    2. SSLCommerz session created with order details
+    3. User redirected to SSLCommerz gateway
+    4. On success: POST /payments/success (PUBLIC) -> update payment + order status
+    5. On fail/cancel: POST /payments/fail|cancel -> log failure
+    6. IPN: POST /payments/ipn -> duplicate success handler
 
-  INVENTORY LIFECYCLE:
-    Admin creates inventory â†’ Order reserves stock (atomic SQL) â†’ Delivery confirms deduction
-    Cancel releases reserved stock â†’ Low stock emits event
+  INVENTORY LIFECYCLE (Race-Condition Safe):
+    Reserve:  UPDATE inventory SET reserved_stock += qty WHERE stock - reserved_stock >= qty
+    Release:  UPDATE inventory SET reserved_stock -= qty (on cancel)
+    Confirm:  UPDATE inventory SET stock -= qty, reserved_stock -= qty (on delivery)
+    Status auto-computed: stock-reserved > threshold=IN_STOCK, >0=LOW_STOCK, =0=OUT_OF_STOCK
 
   DELIVERY LIFECYCLE:
-    Admin assigns agent â†’ Agent accepts â†’ Agent picks up (order=OUT_FOR_DELIVERY) â†’ Agent delivers (order=DELIVERED)
+    Admin assigns agent -> Agent accepts -> Agent picks up (order=OUT_FOR_DELIVERY)
+    -> Agent delivers (order=DELIVERED, stock confirmed)
 
   ================================================================================
-  7. FULL API LIST SUMMARY (77 REST APIs + 2 WebSocket Events)
+  7. WEBSOCKET SYSTEM
   ================================================================================
 
-    #  | Method | URL                                    | Module         | Auth    | Roles
-    1  | POST   | /api/v1/auth/signup                    | Authentication | PUBLIC  | â€”
-    2  | POST   | /api/v1/auth/login                     | Authentication | PUBLIC  | â€”
-    3  | POST   | /api/v1/auth/refresh                   | Authentication | PUBLIC  | â€”
-    4  | POST   | /api/v1/auth/logout                    | Authentication | JWT     | ANY
-    5  | POST   | /api/v1/auth/forgot-password            | Authentication | PUBLIC  | â€”
-    6  | POST   | /api/v1/auth/reset-password             | Authentication | PUBLIC  | â€”
-    7  | GET    | /api/v1/users/profile                  | Users          | JWT     | ANY
-    8  | PATCH  | /api/v1/users/profile                  | Users          | JWT     | ANY
-    9  | GET    | /api/v1/users                          | Users          | JWT     | ADMIN,MANAGER
-    10 | GET    | /api/v1/users/:id                      | Users          | JWT     | ADMIN
-    11 | PATCH  | /api/v1/users/:id/status               | Users          | JWT     | ADMIN
-    12 | PATCH  | /api/v1/users/:id/role                 | Users          | JWT     | SUPER_ADMIN
-    13 | POST   | /api/v1/products                       | Products       | JWT     | ADMIN,MANAGER
-    14 | GET    | /api/v1/products                       | Products       | PUBLIC  | â€”
-    15 | GET    | /api/v1/products/:id                   | Products       | PUBLIC  | â€”
-    16 | PATCH  | /api/v1/products/:id                   | Products       | JWT     | ADMIN,MANAGER
-    17 | DELETE | /api/v1/products/:id                   | Products       | JWT     | ADMIN,MANAGER
-    18 | PATCH  | /api/v1/products/:id/restore           | Products       | JWT     | ADMIN
-    19 | POST   | /api/v1/categories                     | Categories     | JWT     | ADMIN
-    20 | GET    | /api/v1/categories                     | Categories     | PUBLIC  | â€”
-    21 | GET    | /api/v1/categories/tree                | Categories     | PUBLIC  | â€”
-    22 | GET    | /api/v1/categories/:id                 | Categories     | PUBLIC  | â€”
-    23 | PATCH  | /api/v1/categories/:id                 | Categories     | JWT     | ADMIN
-    24 | DELETE | /api/v1/categories/:id                 | Categories     | JWT     | ADMIN
-    25 | GET    | /api/v1/categories/:id/products        | Categories     | PUBLIC  | â€”
-    26 | POST   | /api/v1/inventory                      | Inventory      | JWT     | ADMIN,MANAGER
-    27 | GET    | /api/v1/inventory/product/:id          | Inventory      | JWT     | ADMIN,MANAGER
-    28 | PATCH  | /api/v1/inventory/:id                  | Inventory      | JWT     | ADMIN,MANAGER
-    29 | GET    | /api/v1/cart                           | Cart           | JWT     | ANY
-    30 | POST   | /api/v1/cart/items                     | Cart           | JWT     | ANY
-    31 | PATCH  | /api/v1/cart/items/:id                 | Cart           | JWT     | ANY
-    32 | DELETE | /api/v1/cart/items/:id                 | Cart           | JWT     | ANY
-    33 | DELETE | /api/v1/cart                           | Cart           | JWT     | ANY
-    34 | POST   | /api/v1/orders                         | Orders         | JWT     | ANY
-    35 | GET    | /api/v1/orders                         | Orders         | JWT     | ADMIN,MANAGER
-    36 | GET    | /api/v1/orders/my                      | Orders         | JWT     | ANY
-    37 | GET    | /api/v1/orders/:id                     | Orders         | JWT     | ANY
-    38 | PATCH  | /api/v1/orders/:id/status              | Orders         | JWT     | ADMIN,MANAGER
-    39 | POST   | /api/v1/orders/:id/cancel              | Orders         | JWT     | ANY
-    40 | POST   | /api/v1/payments/initiate/:orderId     | Payments       | JWT     | ANY
-    41 | POST   | /api/v1/payments/success               | Payments       | PUBLIC  | â€”
-    42 | POST   | /api/v1/payments/fail                  | Payments       | PUBLIC  | â€”
-    43 | POST   | /api/v1/payments/cancel                | Payments       | PUBLIC  | â€”
-    44 | POST   | /api/v1/payments/ipn                   | Payments       | PUBLIC  | â€”
-    45 | GET    | /api/v1/payments/order/:orderId        | Payments       | JWT     | ANY
-    46 | POST   | /api/v1/deliveries/assign              | Delivery       | JWT     | ADMIN,MANAGER
-    47 | PATCH  | /api/v1/deliveries/:id/accept          | Delivery       | JWT     | DELIVERY_AGENT
-    48 | PATCH  | /api/v1/deliveries/:id/pickup          | Delivery       | JWT     | DELIVERY_AGENT
-    49 | PATCH  | /api/v1/deliveries/:id/deliver         | Delivery       | JWT     | DELIVERY_AGENT
-    50 | GET    | /api/v1/deliveries/my                  | Delivery       | JWT     | DELIVERY_AGENT
-    51 | GET    | /api/v1/deliveries/order/:orderId      | Delivery       | JWT     | ANY
-    52 | POST   | /api/v1/tracking/:deliveryId/update    | Tracking       | JWT     | DELIVERY_AGENT
-    53 | GET    | /api/v1/tracking/:deliveryId/live      | Tracking       | JWT     | ANY
-    54 | GET    | /api/v1/tracking/:deliveryId/history   | Tracking       | JWT     | ANY
-    55 | POST   | /api/v1/coupons                        | Coupons        | JWT     | ADMIN
-    56 | GET    | /api/v1/coupons                        | Coupons        | JWT     | ADMIN,MANAGER
-    57 | POST   | /api/v1/coupons/validate               | Coupons        | JWT     | ANY
-    58 | PATCH  | /api/v1/coupons/:id                    | Coupons        | JWT     | ADMIN
-    59 | DELETE | /api/v1/coupons/:id                    | Coupons        | JWT     | ADMIN
-    60 | POST   | /api/v1/reviews                        | Reviews        | JWT     | ANY
-    61 | GET    | /api/v1/reviews/product/:productId     | Reviews        | PUBLIC  | â€”
-    62 | PATCH  | /api/v1/reviews/:id                    | Reviews        | JWT     | ANY (owner)
-    63 | DELETE | /api/v1/reviews/:id                    | Reviews        | JWT     | ANY (owner)
-    64 | DELETE | /api/v1/reviews/:id/admin              | Reviews        | JWT     | ADMIN
-    65 | GET    | /api/v1/search                         | Search         | PUBLIC  | â€”
-    66 | GET    | /api/v1/notifications                  | Notifications  | JWT     | ANY
-    67 | GET    | /api/v1/notifications/unread-count      | Notifications  | JWT     | ANY
-    68 | PATCH  | /api/v1/notifications/:id/read         | Notifications  | JWT     | ANY
-    69 | PATCH  | /api/v1/notifications/read-all         | Notifications  | JWT     | ANY
-    70 | GET    | /api/v1/admin/analytics/sales          | Admin          | JWT     | ADMIN
-    71 | GET    | /api/v1/admin/analytics/revenue        | Admin          | JWT     | ADMIN
-    72 | GET    | /api/v1/admin/analytics/orders         | Admin          | JWT     | ADMIN
-    73 | GET    | /api/v1/admin/analytics/low-stock      | Admin          | JWT     | ADMIN
-    74 | GET    | /api/v1/admin/analytics/top-products   | Admin          | JWT     | ADMIN
-    75 | POST   | /api/v1/product-images/:productId      | ProductImages  | JWT     | ANY
-    76 | GET    | /api/v1/product-images/:productId      | ProductImages  | JWT     | ANY
-    77 | DELETE | /api/v1/product-images/:id             | ProductImages  | JWT     | ANY
+  Gateway: TrackingGateway
+  Namespace: /tracking
+  Auth: JWT token via handshake headers or auth object
 
-    WebSocket:
-    WS1 | track_order    | /tracking namespace | Client joins order room
-    WS2 | update_location| /tracking namespace | Agent broadcasts GPS to room
+  Connection:
+    - Validates JWT on connect, rejects invalid tokens
+    - Stores agent socket mappings (agentId -> socketId)
+
+  Events:
+    track_order (client->server):
+      Payload: { orderId: number }
+      Action: Client joins room order_${orderId}
+      Response: { event: 'tracking_started', data: { orderId } }
+
+    update_location (client->server):
+      Payload: { deliveryId, orderId, latitude, longitude }
+      Auth: DELIVERY_AGENT role required
+      Action: Save TrackingLog to DB, broadcast to room order_${orderId}
+      Broadcast: 'location_update' { latitude, longitude, timestamp }
 
   ================================================================================
-  8. FINAL ANALYSIS
+  8. ARCHITECTURE ANALYSIS (Current State)
   ================================================================================
 
-    Total REST APIs:       77
-    Total WebSocket Events: 2
-    Total Entities:         17
-    Total Event Types:      8
-    Total Modules:          17 + AppModule
-    Transaction Usage:      3 (Create Order, Cancel Order, Payment Success)
-    Soft Delete Entities:   2 (User, Product)
+  STRENGTHS:
+    + Full RBAC with 70 granular permissions
+    + Race-condition safe inventory (atomic SQL updates)
+    + Order state machine with validated transitions
+    + QueryRunner transactions with compensation logic
+    + Event-driven architecture (EventEmitter2)
+    + Dual-mode product creation (simple + multi-variant)
+    + Real-time tracking via WebSocket
+    + Soft delete for data preservation
+    + Standardized response format via interceptor
+    + Global exception handling
 
-    Architecture Quality Score: 8.5 / 10
+  RISKS:
+    ! DB_SYNCHRONIZE=true â€” dangerous for production (can drop columns)
+    ! Product images stored as bytea â€” DB pressure on scale
+    ! No pagination on some new endpoints (brands, tags, warehouses, suppliers)
+    ! Audit module service-only â€” no controller exposed for SUPER_ADMIN queries
+    ! Refunds/Taxes modules are entity-only â€” no CRUD service/controller yet
+    ! No database migration scripts â€” relying on synchronize
 
-    Strengths:
-      - Clean modular NestJS architecture
-      - Atomic transactions with compensation for order/payment flows
-      - Race-condition-safe inventory via raw SQL
-      - Event-driven notifications (loosely coupled)
-      - Real-time tracking via WebSocket with JWT auth
-      - Comprehensive order state machine
-      - Anti-enumeration on password reset
-      - Global response standardization
-      - SUPER_ADMIN bypass for role checks
+  PERFORMANCE CONCERNS:
+    - bytea image storage causes large query payloads
+    - Eager loading on OrderItem->Product may cause N+1 on large orders
+    - No Redis caching layer for settings/products
+    - No database connection pooling configuration
 
-    Risk Areas:
-      1. Payment callbacks lack SSLCommerz signature/hash verification
-      2. GET /orders/:id has no ownership check (any user can view any order)
-      3. GET /tracking/:id endpoints have no ownership check
-      4. Product Images write endpoints lack RBAC guards
-      5. Image storage in PostgreSQL bytea â€” performance risk at scale
+  SECURITY GAPS:
+    - ProductImages controller has no role guard (any JWT user can upload)
+    - Some new controllers (Suppliers) use Role.MANAGER which is correct
+    - CORS set to '*' in development â€” must restrict in production
+    - No request body size limit configured
 
-    Performance Bottlenecks:
-      1. Product images stored as bytea â€” should migrate to S3/CDN
-      2. Search uses ILIKE â€” consider full-text search or Elasticsearch
-      3. N+1 potential in order queries with eager-loaded items
-      4. Synchronous email sending blocks request thread
+  SCALABILITY:
+    - Single PostgreSQL instance (no read replicas configured)
+    - No queue system for async operations (email, notifications)
+    - WebSocket in-memory state (agentSockets Map) â€” lost on restart
+    - No CDN for images
 
-    Missing Features:
-      1. Refund system
-      2. Wishlist
-      3. Multi-vendor/multi-store support
-      4. Address book (multiple addresses)
-      5. Payment webhook signature verification
-      6. Order invoice generation (PDF)
-      7. Coupon auto-application in order flow
-      8. Email queue (async via BullMQ)
-      9. Database migrations (currently synchronize:true)
+  ================================================================================
+  9. MISSING FEATURES (Production Gaps)
+  ================================================================================
+
+    1. Switch DB_SYNCHRONIZE to false + implement TypeORM migrations
+    2. Add AuditController for SUPER_ADMIN to query audit_logs
+    3. Add RefundsController + RefundsService (CRUD)
+    4. Add TaxesController + TaxesService (CRUD)
+    5. Move image storage from bytea to S3/CloudFront
+    6. Add Redis for caching (settings, product catalog)
+    7. Add Bull/BullMQ for async jobs (email sending, stock alerts)
+    8. Add product variant endpoints to ProductsController
+    9. Add stock movement recording in InventoryService
+    10. Seed default warehouse + settings on first startup
+    11. Add pagination to Brands/Tags/Warehouses/Suppliers endpoints
+    12. Add data migration script for existing products -> default variants
+    13. Configure connection pooling for PostgreSQL
+    14. Add health check endpoint (/api/v1/health)
+    15. Add Swagger/OpenAPI documentation
 
   ================================================================================
   END OF DOCUMENT

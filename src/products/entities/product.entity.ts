@@ -13,6 +13,8 @@ import {
 import { ProductImage } from '../../product-images/entities/product-image.entity';
 import { Inventory } from '../../inventory/entities/inventory.entity';
 import { Category } from '../../categories/entities/category.entity';
+import { Brand } from '../../brands/entities/brand.entity';
+import { ProductVariant } from './product-variant.entity';
 
 @Entity('products')
 export class Product {
@@ -23,9 +25,14 @@ export class Product {
   @Column({ type: 'varchar', length: 255 })
   name: string;
 
+  @Index()
+  @Column({ type: 'varchar', length: 255, unique: true, nullable: true })
+  slug: string;
+
   @Column({ type: 'text', nullable: true })
   description: string;
 
+  // KEPT for backward compatibility — maps to default variant price
   @Column('decimal', { precision: 10, scale: 2 })
   price: number;
 
@@ -40,8 +47,19 @@ export class Product {
   @JoinColumn({ name: 'category_id' })
   category: Category;
 
+  @Index()
+  @ManyToOne(() => Brand, { nullable: true, onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'brand_id' })
+  brand: Brand;
+
   @Column('decimal', { precision: 8, scale: 2, nullable: true })
   weight: number;
+
+  @Column('decimal', { precision: 10, scale: 2, nullable: true })
+  cost_price: number;
+
+  @Column({ type: 'int', nullable: true })
+  tax_id: number;
 
   @Column({ type: 'varchar', length: 20, default: 'ACTIVE' })
   @Index()
@@ -55,6 +73,16 @@ export class Product {
 
   @Column({ type: 'int', default: 0 })
   total_reviews: number;
+
+  // SEO fields
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  meta_title: string;
+
+  @Column({ type: 'text', nullable: true })
+  meta_description: string;
+
+  @Column({ type: 'text', nullable: true })
+  keywords: string;
 
   @CreateDateColumn()
   created_at: Date;
@@ -71,4 +99,7 @@ export class Product {
 
   @OneToMany(() => Inventory, (inventory) => inventory.product, { cascade: true })
   inventory: Inventory[];
+
+  @OneToMany(() => ProductVariant, (variant) => variant.product, { cascade: true })
+  variants: ProductVariant[];
 }

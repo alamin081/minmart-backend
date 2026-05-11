@@ -11,7 +11,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { RequestLoggerMiddleware } from './common/middleware/request-logger.middleware';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 
-// Modules
+// Existing Modules
 import { AuthenticationModule } from './authentication/authentication.module';
 import { UsersModule } from './users/users.module';
 import { ProductsModule } from './products/products.module';
@@ -29,6 +29,19 @@ import { SearchModule } from './search/search.module';
 import { AdminModule } from './admin/admin.module';
 import { EmailModule } from './email/email.module';
 import { ProductImagesModule } from './product-images/product-images.module';
+
+// NEW Enterprise Modules
+import { BrandsModule } from './brands/brands.module';
+import { TagsModule } from './tags/tags.module';
+import { WarehousesModule } from './warehouses/warehouses.module';
+import { SuppliersModule } from './suppliers/suppliers.module';
+import { PurchaseOrdersModule } from './purchase-orders/purchase-orders.module';
+import { UserAddressesModule } from './user-addresses/user-addresses.module';
+import { WishlistsModule } from './wishlists/wishlists.module';
+import { SettingsModule } from './settings/settings.module';
+import { AuditModule } from './audit/audit.module';
+import { TaxesModule } from './taxes/taxes.module';
+import { RefundsModule } from './refunds/refunds.module';
 
 @Module({
   imports: [
@@ -109,6 +122,19 @@ import { ProductImagesModule } from './product-images/product-images.module';
     AdminModule,
     EmailModule,
     ProductImagesModule,
+
+    // ─── Enterprise Modules (NEW) ─────────────────────────────
+    BrandsModule,
+    TagsModule,
+    WarehousesModule,
+    SuppliersModule,
+    PurchaseOrdersModule,
+    UserAddressesModule,
+    WishlistsModule,
+    SettingsModule,
+    AuditModule,
+    TaxesModule,
+    RefundsModule,
   ],
   providers: [
     // Global JWT Auth Guard — applies to ALL routes, use @Public() to skip

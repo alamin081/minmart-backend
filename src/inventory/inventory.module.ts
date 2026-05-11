@@ -3,10 +3,11 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InventoryController } from './inventory.controller';
 import { InventoryService } from './inventory.service';
 import { Inventory } from './entities/inventory.entity';
+import { StockMovement } from './entities/stock-movement.entity';
 import { Product } from '../products/entities/product.entity';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Inventory, Product])],
+  imports: [TypeOrmModule.forFeature([Inventory, StockMovement, Product])],
   controllers: [InventoryController],
   providers: [InventoryService],
   exports: [InventoryService],
