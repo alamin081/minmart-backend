@@ -76,19 +76,51 @@ export class ProductImagesService {
   }
 
   // ===============================
-  // 2️⃣ Get All Images of a Product
+  // 2️⃣ Get All Images of a Product (metadata only — no binary for performance)
   // ===============================
-  async findByProduct(productId: number): Promise<ProductImage[]> {
-    return this.imageRepository.find({
+  async findByProduct(productId: number): Promise<Partial<ProductImage>[]> {
+    const images = await this.imageRepository.find({
       where: {
         product: { id: productId },
       },
-      order: { created_at: 'DESC' },
+      order: { sort_order: 'ASC', created_at: 'DESC' },
     });
+    // Strip binary data from listing response for performance
+    return images.map(({ image_data, ...rest }) => rest);
   }
 
   // ===============================
-  // 3️⃣ Delete Image
+  // 2.5️⃣ Find Single Image (with binary for serving)
+  // ===============================
+  async findOne(id: number): Promise<ProductImage | null> {
+    return this.imageRepository.findOne({ where: { id } });
+  }
+
+  // ===============================
+  // 3️⃣ Set Primary Image
+  // ===============================
+  async setPrimary(id: number): Promise<void> {
+    const image = await this.imageRepository.findOne({
+      where: { id },
+      relations: ['product'],
+    });
+    if (!image) throw new NotFoundException('Image not found');
+
+    // Reset all images for this product to sort_order > 0
+    await this.imageRepository
+      .createQueryBuilder()
+      .update(ProductImage)
+      .set({ sort_order: () => 'sort_order + 1' })
+      .where('product_id = :pid', { pid: image.product.id })
+      .execute();
+
+    // Set target image as primary (sort_order = 0)
+    image.sort_order = 0;
+    await this.imageRepository.save(image);
+  }
+
+  // ===============================
+  // 4️⃣ Delete Image
   // ===============================
   async remove(id: number): Promise<void> {
     const image = await this.imageRepository.findOne({

@@ -32,15 +32,27 @@ export class Product {
   @Column({ type: 'text', nullable: true })
   description: string;
 
-  // KEPT for backward compatibility — maps to default variant price
-  @Column('decimal', { precision: 10, scale: 2 })
-  price: number;
+  // ─── DEPRECATED (Backward-Compat): Synced from default variant ──────────
+  // These fields are kept for backward compatibility with existing APIs.
+  // All new code should read pricing/SKU/weight from ProductVariant.
+  // Auto-synced from the default variant on create/update.
 
   @Column('decimal', { precision: 10, scale: 2, nullable: true })
-  discount_price: number;
+  price: number | null;
 
-  @Column({ type: 'varchar', length: 100, unique: true })
-  sku: string;
+  @Column('decimal', { precision: 10, scale: 2, nullable: true })
+  discount_price: number | null;
+
+  @Column({ type: 'varchar', length: 100, unique: true, nullable: true })
+  sku: string | null;
+
+  @Column('decimal', { precision: 8, scale: 2, nullable: true })
+  weight: number | null;
+
+  @Column('decimal', { precision: 10, scale: 2, nullable: true })
+  cost_price: number | null;
+
+  // ─── Master Product Fields ──────────────────────────────────────
 
   @Index()
   @ManyToOne(() => Category, (category) => category.products, { nullable: true })
@@ -51,12 +63,6 @@ export class Product {
   @ManyToOne(() => Brand, { nullable: true, onDelete: 'SET NULL' })
   @JoinColumn({ name: 'brand_id' })
   brand: Brand;
-
-  @Column('decimal', { precision: 8, scale: 2, nullable: true })
-  weight: number;
-
-  @Column('decimal', { precision: 10, scale: 2, nullable: true })
-  cost_price: number;
 
   @Column({ type: 'int', nullable: true })
   tax_id: number;
@@ -93,7 +99,8 @@ export class Product {
   @DeleteDateColumn({ nullable: true })
   deleted_at: Date;
 
-  // Relations
+  // ─── Relations ──────────────────────────────────────────────────
+
   @OneToMany(() => ProductImage, (image) => image.product, { cascade: true })
   images: ProductImage[];
 

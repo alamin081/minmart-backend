@@ -59,7 +59,7 @@ export class CartService {
         cart,
         product,
         quantity: dto.quantity || 1,
-        unit_price: product.discount_price || product.price,
+        unit_price: Number(product.discount_price || product.price || 0),
       });
       await this.cartItemRepo.save(newItem);
     }

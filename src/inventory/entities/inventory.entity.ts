@@ -3,19 +3,36 @@ import {
   Column,
   PrimaryGeneratedColumn,
   ManyToOne,
+  CreateDateColumn,
   UpdateDateColumn,
   JoinColumn,
   Index,
+  Unique,
+  VersionColumn,
 } from 'typeorm';
 import { Product } from '../../products/entities/product.entity';
 import { ProductVariant } from '../../products/entities/product-variant.entity';
 import { Warehouse } from '../../warehouses/entities/warehouse.entity';
 
-@Entity('inventory')
-export class Inventory {
+/**
+ * WAREHOUSE STOCK — The core inventory engine.
+ *
+ * Each row = stock for ONE variant in ONE warehouse.
+ * Stock is ONLY tracked at variant + warehouse level.
+ * Product-level stock is computed by aggregating across variants.
+ *
+ * Concurrency safety:
+ * - @VersionColumn for optimistic locking
+ * - SELECT ... FOR UPDATE for pessimistic locking in transactions
+ */
+@Entity('warehouse_stock')
+@Unique(['variant', 'warehouse']) // One row per variant per warehouse
+@Index(['variant', 'warehouse'])
+export class WarehouseStock {
   @PrimaryGeneratedColumn()
   id: number;
 
+  // ─── DEPRECATED: Legacy product FK (backward compat) ────────
   @Index()
   @ManyToOne(() => Product, (product) => product.inventory, {
     onDelete: 'CASCADE',
@@ -24,15 +41,15 @@ export class Inventory {
   @JoinColumn({ name: 'product_id' })
   product: Product;
 
-  // NEW: variant-based inventory (preferred)
+  // ─── PRIMARY: Variant-based inventory ───────────────────────
   @Index()
-  @ManyToOne(() => ProductVariant, { onDelete: 'CASCADE', nullable: true })
+  @ManyToOne(() => ProductVariant, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'variant_id' })
   variant: ProductVariant;
 
-  // NEW: warehouse support (replaces store_id)
+  // ─── Warehouse binding ──────────────────────────────────────
   @Index()
-  @ManyToOne(() => Warehouse, { nullable: true })
+  @ManyToOne(() => Warehouse, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'warehouse_id' })
   warehouse: Warehouse;
 
@@ -51,9 +68,16 @@ export class Inventory {
   @Column({ type: 'varchar', length: 20, default: 'IN_STOCK' })
   status: string;
 
-  @Column({ type: 'int', default: 0, unsigned: true })
+  // Optimistic locking — prevents concurrent writes from overwriting
+  @VersionColumn()
   version: number;
+
+  @CreateDateColumn()
+  created_at: Date;
 
   @UpdateDateColumn()
   updated_at: Date;
 }
+
+// Backward-compat alias — existing code imports { Inventory }
+export { WarehouseStock as Inventory };

@@ -15,6 +15,10 @@ export class ProductVariant {
   @JoinColumn({ name: 'product_id' })
   product: Product;
 
+  // ─── NEW: Human-readable variant name (e.g., "1 KG", "5 KG", "Premium Pack") ───
+  @Column({ type: 'varchar', length: 150, nullable: true })
+  name: string;
+
   @Index()
   @Column({ type: 'varchar', length: 100, unique: true })
   sku: string;
@@ -36,6 +40,9 @@ export class ProductVariant {
 
   @Column({ type: 'varchar', length: 20, default: 'ACTIVE' })
   status: string;
+
+  @Column({ type: 'boolean', default: true })
+  is_active: boolean;
 
   @Column({ type: 'boolean', default: false })
   is_default: boolean;
