@@ -55,7 +55,7 @@ export class Product {
   // ─── Master Product Fields ──────────────────────────────────────
 
   @Index()
-  @ManyToOne(() => Category, (category) => category.products, { nullable: true })
+  @ManyToOne(() => Category, (category) => category.products, { nullable: true, onDelete: 'SET NULL' })
   @JoinColumn({ name: 'category_id' })
   category: Category;
 
