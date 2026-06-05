@@ -5,10 +5,12 @@ import { SearchService } from './search.service';
 import { Product } from '../products/entities/product.entity';
 import { ProductVariant } from '../products/entities/product-variant.entity';
 import { Category } from '../categories/entities/category.entity';
+import { SearchLog } from './entities/search-log.entity';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Product, ProductVariant, Category])],
+  imports: [TypeOrmModule.forFeature([Product, ProductVariant, Category, SearchLog])],
   controllers: [SearchController],
   providers: [SearchService],
+  exports: [SearchService],
 })
 export class SearchModule {}

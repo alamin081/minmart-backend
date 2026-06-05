@@ -3,10 +3,10 @@ import {
   Column,
   PrimaryGeneratedColumn,
   OneToMany,
+  ManyToOne,
   CreateDateColumn,
   UpdateDateColumn,
   DeleteDateColumn,
-  ManyToOne,
   JoinColumn,
   Index,
 } from 'typeorm';
@@ -15,6 +15,7 @@ import { Inventory } from '../../inventory/entities/inventory.entity';
 import { Category } from '../../categories/entities/category.entity';
 import { Brand } from '../../brands/entities/brand.entity';
 import { ProductVariant } from './product-variant.entity';
+import { ProductTag } from './product-tag.entity';
 
 @Entity('products')
 export class Product {
@@ -32,25 +33,14 @@ export class Product {
   @Column({ type: 'text', nullable: true })
   description: string;
 
-  // ─── DEPRECATED (Backward-Compat): Synced from default variant ──────────
-  // These fields are kept for backward compatibility with existing APIs.
-  // All new code should read pricing/SKU/weight from ProductVariant.
-  // Auto-synced from the default variant on create/update.
+  // ─── Default Variant (single source of truth for pricing) ──────
+  // Replaces the deprecated product-level price/sku/weight fields.
+  // All pricing, SKU, and weight data lives on ProductVariant.
 
-  @Column('decimal', { precision: 10, scale: 2, nullable: true })
-  price: number | null;
-
-  @Column('decimal', { precision: 10, scale: 2, nullable: true })
-  discount_price: number | null;
-
-  @Column({ type: 'varchar', length: 100, unique: true, nullable: true })
-  sku: string | null;
-
-  @Column('decimal', { precision: 8, scale: 2, nullable: true })
-  weight: number | null;
-
-  @Column('decimal', { precision: 10, scale: 2, nullable: true })
-  cost_price: number | null;
+  @Index()
+  @ManyToOne(() => ProductVariant, { nullable: true, eager: true, onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'default_variant_id' })
+  defaultVariant: ProductVariant;
 
   // ─── Master Product Fields ──────────────────────────────────────
 
@@ -90,6 +80,19 @@ export class Product {
   @Column({ type: 'text', nullable: true })
   keywords: string;
 
+  /**
+   * Full-text search vector. Managed by PostgreSQL trigger —
+   * auto-updated on INSERT/UPDATE. Never select/set from app code.
+   */
+  @Column({
+    type: 'tsvector',
+    select: false,
+    insert: false,
+    update: false,
+    nullable: true,
+  })
+  search_vector: any;
+
   @CreateDateColumn()
   created_at: Date;
 
@@ -109,4 +112,30 @@ export class Product {
 
   @OneToMany(() => ProductVariant, (variant) => variant.product, { cascade: true })
   variants: ProductVariant[];
+
+  @OneToMany(() => ProductTag, (tag) => tag.product, { cascade: true })
+  tags: ProductTag[];
+
+  // ─── Convenience Getters ────────────────────────────────────────
+  // These provide backward-compatible access to pricing via the default variant.
+
+  get displayPrice(): number | null {
+    return this.defaultVariant?.price ? Number(this.defaultVariant.price) : null;
+  }
+
+  get displayDiscountPrice(): number | null {
+    return this.defaultVariant?.discount_price ? Number(this.defaultVariant.discount_price) : null;
+  }
+
+  get displaySKU(): string | null {
+    return this.defaultVariant?.sku || null;
+  }
+
+  get displayWeight(): number | null {
+    return this.defaultVariant?.weight ? Number(this.defaultVariant.weight) : null;
+  }
+
+  get displayCostPrice(): number | null {
+    return this.defaultVariant?.cost_price ? Number(this.defaultVariant.cost_price) : null;
+  }
 }

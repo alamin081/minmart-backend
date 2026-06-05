@@ -1,0 +1,539 @@
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  Logger,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository, DataSource } from 'typeorm';
+import { Cron, CronExpression } from '@nestjs/schedule';
+import { Collection } from './entities/collection.entity';
+import { CollectionProduct } from './entities/collection-product.entity';
+import { Product } from '../products/entities/product.entity';
+import { CreateCollectionDto } from './dto/create-collection.dto';
+import { UpdateCollectionDto } from './dto/update-collection.dto';
+import { CollectionRules } from './interfaces/collection-rules.interface';
+
+@Injectable()
+export class CollectionsService {
+  private readonly logger = new Logger(CollectionsService.name);
+
+  constructor(
+    @InjectRepository(Collection)
+    private readonly collectionRepo: Repository<Collection>,
+    @InjectRepository(CollectionProduct)
+    private readonly collectionProductRepo: Repository<CollectionProduct>,
+    @InjectRepository(Product)
+    private readonly productRepo: Repository<Product>,
+    private readonly dataSource: DataSource,
+  ) {}
+
+  // ═══════════════════════════════════════════════════════════════
+  // CRUD
+  // ═══════════════════════════════════════════════════════════════
+
+  async create(dto: CreateCollectionDto): Promise<Collection> {
+    const slug = dto.slug || this.generateSlug(dto.name);
+
+    // Validate rules for auto collections
+    if (dto.type === 'auto') {
+      if (!dto.rules || !dto.rules.filters) {
+        throw new BadRequestException('Auto collections require rules with at least one filter');
+      }
+      this.validateRules(dto.rules);
+    }
+
+    const collection = this.collectionRepo.create({
+      ...dto,
+      slug,
+    });
+
+    const saved = await this.collectionRepo.save(collection);
+    this.logger.log(`Collection "${dto.name}" (${dto.type}) created`);
+
+    // Auto-populate if auto collection
+    if (saved.type === 'auto' && saved.rules) {
+      await this.refreshCollection(saved.id);
+    }
+
+    return this.findOneById(saved.id);
+  }
+
+  async update(id: number, dto: UpdateCollectionDto): Promise<Collection> {
+    const collection = await this.collectionRepo.findOne({ where: { id } });
+    if (!collection) throw new NotFoundException(`Collection ${id} not found`);
+
+    if (dto.rules) {
+      this.validateRules(dto.rules);
+    }
+
+    Object.assign(collection, dto);
+    await this.collectionRepo.save(collection);
+
+    // Re-run rules if auto collection rules changed
+    if (collection.type === 'auto' && dto.rules) {
+      await this.refreshCollection(id);
+    }
+
+    return this.findOneById(id);
+  }
+
+  async remove(id: number): Promise<void> {
+    const collection = await this.collectionRepo.findOne({ where: { id } });
+    if (!collection) throw new NotFoundException(`Collection ${id} not found`);
+    await this.collectionRepo.delete(id);
+    this.logger.log(`Collection "${collection.name}" deleted`);
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // QUERIES
+  // ═══════════════════════════════════════════════════════════════
+
+  async findAll(): Promise<Collection[]> {
+    return this.collectionRepo.find({
+      where: { is_active: true },
+      order: { display_order: 'ASC', name: 'ASC' },
+    });
+  }
+
+  async findFeatured(): Promise<Collection[]> {
+    return this.collectionRepo.find({
+      where: { is_featured: true, is_active: true },
+      order: { display_order: 'ASC' },
+    });
+  }
+
+  async findOneById(id: number): Promise<Collection> {
+    const collection = await this.collectionRepo.findOne({
+      where: { id },
+      relations: [
+        'collection_products',
+        'collection_products.product',
+        'collection_products.product.images',
+        'collection_products.product.defaultVariant',
+        'collection_products.product.tags',
+      ],
+    });
+    if (!collection) throw new NotFoundException(`Collection ${id} not found`);
+    return collection;
+  }
+
+  async findBySlug(slug: string): Promise<Collection> {
+    const collection = await this.collectionRepo.findOne({
+      where: { slug, is_active: true },
+      relations: [
+        'collection_products',
+        'collection_products.product',
+        'collection_products.product.images',
+        'collection_products.product.defaultVariant',
+        'collection_products.product.tags',
+      ],
+    });
+    if (!collection) throw new NotFoundException(`Collection "${slug}" not found`);
+
+    // Sort products by display_order
+    if (collection.collection_products) {
+      collection.collection_products.sort((a, b) => a.display_order - b.display_order);
+    }
+
+    return collection;
+  }
+
+  /**
+   * Get featured collections with limited products (for homepage).
+   */
+  async getHomepageCollections(productLimit = 10): Promise<any[]> {
+    const collections = await this.collectionRepo.find({
+      where: { is_featured: true, is_active: true },
+      order: { display_order: 'ASC' },
+    });
+
+    const result: any[] = [];
+    for (const col of collections) {
+      const products = await this.collectionProductRepo.find({
+        where: { collection: { id: col.id } },
+        relations: [
+          'product', 'product.images',
+          'product.defaultVariant', 'product.tags',
+        ],
+        order: { display_order: 'ASC' },
+        take: productLimit,
+      });
+
+      result.push({
+        id: col.id,
+        name: col.name,
+        slug: col.slug,
+        description: col.description,
+        type: col.type,
+        image_url: col.image_url,
+        products: products.map((cp) => cp.product),
+        total_products: await this.collectionProductRepo.count({
+          where: { collection: { id: col.id } },
+        }),
+      });
+    }
+
+    return result;
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // MANUAL COLLECTION PRODUCTS
+  // ═══════════════════════════════════════════════════════════════
+
+  async addProducts(collectionId: number, productIds: number[]): Promise<CollectionProduct[]> {
+    const collection = await this.collectionRepo.findOne({ where: { id: collectionId } });
+    if (!collection) throw new NotFoundException(`Collection ${collectionId} not found`);
+
+    if (collection.type !== 'manual') {
+      throw new BadRequestException('Cannot manually add products to an auto collection');
+    }
+
+    const maxOrder = await this.collectionProductRepo
+      .createQueryBuilder('cp')
+      .select('MAX(cp.display_order)', 'max')
+      .where('cp.collection_id = :collectionId', { collectionId })
+      .getRawOne();
+    let nextOrder = (maxOrder?.max || 0) + 1;
+
+    const added: CollectionProduct[] = [];
+    for (const productId of productIds) {
+      // Verify product exists
+      const product = await this.productRepo.findOne({ where: { id: productId } });
+      if (!product) {
+        this.logger.warn(`Product ${productId} not found, skipping`);
+        continue;
+      }
+
+      // Skip duplicates
+      const existing = await this.collectionProductRepo.findOne({
+        where: { collection: { id: collectionId }, product: { id: productId } },
+      });
+      if (existing) continue;
+
+      const cp = this.collectionProductRepo.create({
+        collection: { id: collectionId } as any,
+        product: { id: productId } as any,
+        display_order: nextOrder++,
+      });
+      added.push(await this.collectionProductRepo.save(cp));
+    }
+
+    this.logger.log(`Added ${added.length} products to collection "${collection.name}"`);
+    return added;
+  }
+
+  async removeProduct(collectionId: number, productId: number): Promise<void> {
+    const collection = await this.collectionRepo.findOne({ where: { id: collectionId } });
+    if (!collection) throw new NotFoundException(`Collection ${collectionId} not found`);
+
+    if (collection.type !== 'manual') {
+      throw new BadRequestException('Cannot manually remove products from an auto collection');
+    }
+
+    const cp = await this.collectionProductRepo.findOne({
+      where: { collection: { id: collectionId }, product: { id: productId } },
+    });
+    if (!cp) throw new NotFoundException('Product not found in this collection');
+
+    await this.collectionProductRepo.delete(cp.id);
+  }
+
+  async reorderProducts(
+    collectionId: number,
+    items: { product_id: number; display_order: number }[],
+  ): Promise<void> {
+    const collection = await this.collectionRepo.findOne({ where: { id: collectionId } });
+    if (!collection) throw new NotFoundException(`Collection ${collectionId} not found`);
+
+    for (const item of items) {
+      await this.collectionProductRepo
+        .createQueryBuilder()
+        .update()
+        .set({ display_order: item.display_order })
+        .where('collection_id = :collectionId AND product_id = :productId', {
+          collectionId,
+          productId: item.product_id,
+        })
+        .execute();
+    }
+
+    this.logger.log(`Reordered ${items.length} products in collection "${collection.name}"`);
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // RULES ENGINE
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Refresh an auto collection by executing its rules.
+   * Clears existing products and repopulates based on rules.
+   */
+  async refreshCollection(collectionId: number): Promise<{ added: number; removed: number }> {
+    const collection = await this.collectionRepo.findOne({ where: { id: collectionId } });
+    if (!collection) throw new NotFoundException(`Collection ${collectionId} not found`);
+
+    if (collection.type !== 'auto' || !collection.rules) {
+      throw new BadRequestException('Only auto collections with rules can be refreshed');
+    }
+
+    const startTime = Date.now();
+
+    try {
+      // Execute rules to get matching product IDs
+      const matchingProducts = await this.executeRules(collection.rules);
+
+      // Get current products in collection
+      const currentProducts = await this.collectionProductRepo.find({
+        where: { collection: { id: collectionId } },
+      });
+      const currentIds = new Set(currentProducts.map((cp) => (cp.product as any)?.id || cp.product));
+
+      // Calculate diff
+      const newIds = new Set(matchingProducts.map((p) => p.id));
+      const toRemove = currentProducts.filter((cp) => {
+        const pid = (cp.product as any)?.id || cp.product;
+        return !newIds.has(pid);
+      });
+      const toAdd = matchingProducts.filter((p) => !currentIds.has(p.id));
+
+      // Remove outdated
+      if (toRemove.length > 0) {
+        await this.collectionProductRepo.delete(toRemove.map((cp) => cp.id));
+      }
+
+      // Add new matches
+      let order = currentProducts.length - toRemove.length;
+      for (const product of toAdd) {
+        const cp = this.collectionProductRepo.create({
+          collection: { id: collectionId } as any,
+          product: { id: product.id } as any,
+          display_order: order++,
+        });
+        await this.collectionProductRepo.save(cp);
+      }
+
+      // Update last_refreshed_at
+      await this.collectionRepo.update(collectionId, {
+        last_refreshed_at: new Date(),
+      });
+
+      const elapsed = Date.now() - startTime;
+      this.logger.log(
+        `Refreshed collection "${collection.name}": +${toAdd.length} -${toRemove.length} (${elapsed}ms)`,
+      );
+
+      return { added: toAdd.length, removed: toRemove.length };
+    } catch (error) {
+      const elapsed = Date.now() - startTime;
+      this.logger.error(
+        `Failed to refresh collection "${collection.name}" (${elapsed}ms): ${error.message}`,
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * Execute collection rules and return matching products.
+   * This is the core rules engine.
+   */
+  private async executeRules(rules: CollectionRules): Promise<Product[]> {
+    const qb = this.productRepo
+      .createQueryBuilder('product')
+      .leftJoinAndSelect('product.defaultVariant', 'dv')
+      .where('product.status = :status', { status: 'ACTIVE' });
+
+    const { filters, sort, limit } = rules;
+
+    if (filters) {
+      // Tag filter
+      if (filters.tags && filters.tags.length > 0) {
+        if (filters.tagMatch === 'all') {
+          // Product must have ALL specified tags
+          for (let i = 0; i < filters.tags.length; i++) {
+            qb.andWhere(
+              `EXISTS (SELECT 1 FROM product_tags pt${i} WHERE pt${i}.product_id = product.id AND pt${i}.tag = :tag${i})`,
+              { [`tag${i}`]: filters.tags[i] },
+            );
+          }
+        } else {
+          // Product must have ANY of the specified tags
+          qb.andWhere(
+            'EXISTS (SELECT 1 FROM product_tags pt WHERE pt.product_id = product.id AND pt.tag IN (:...tags))',
+            { tags: filters.tags },
+          );
+        }
+      }
+
+      // Category filter
+      if (filters.categories && filters.categories.length > 0) {
+        qb.andWhere('product.category_id IN (:...categories)', {
+          categories: filters.categories,
+        });
+      }
+
+      // Rating filter
+      if (filters.minRating !== undefined) {
+        qb.andWhere('product.average_rating >= :minRating', {
+          minRating: filters.minRating,
+        });
+      }
+
+      // In-stock filter
+      if (filters.inStock) {
+        qb.andWhere(
+          'EXISTS (SELECT 1 FROM inventory inv WHERE inv.product_id = product.id AND inv.stock - inv.reserved_stock > 0)',
+        );
+      }
+
+      // Created after filter (supports ISO dates and relative dates like "30 days")
+      if (filters.createdAfter) {
+        const afterDate = this.parseRelativeDate(filters.createdAfter);
+        qb.andWhere('product.created_at >= :createdAfter', { createdAfter: afterDate });
+      }
+
+      // Has discount filter
+      if (filters.hasDiscount) {
+        qb.andWhere(
+          'dv.discount_price IS NOT NULL AND dv.discount_price > 0 AND dv.discount_price < dv.price',
+        );
+      }
+
+      // Featured filter
+      if (filters.isFeatured) {
+        qb.andWhere('product.is_featured = true');
+      }
+    }
+
+    // Sorting
+    if (sort) {
+      switch (sort.field) {
+        case 'createdAt':
+          qb.orderBy('product.created_at', sort.order);
+          break;
+        case 'rating':
+          qb.orderBy('product.average_rating', sort.order);
+          break;
+        case 'price':
+          qb.orderBy('dv.price', sort.order);
+          break;
+        case 'name':
+          qb.orderBy('product.name', sort.order);
+          break;
+        case 'sales':
+          qb.orderBy('product.total_reviews', sort.order); // Proxy for sales
+          break;
+        default:
+          qb.orderBy('product.created_at', 'DESC');
+      }
+    } else {
+      qb.orderBy('product.created_at', 'DESC');
+    }
+
+    // Limit (max 100)
+    const maxProducts = Math.min(limit || 50, 100);
+    qb.take(maxProducts);
+
+    return qb.getMany();
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // CRON: AUTO-REFRESH
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Hourly cron job: refresh all active auto collections.
+   */
+  @Cron(CronExpression.EVERY_HOUR)
+  async refreshAllAutoCollections(): Promise<void> {
+    this.logger.log('⏰ Cron: Refreshing all auto collections...');
+    const startTime = Date.now();
+
+    const autoCollections = await this.collectionRepo.find({
+      where: { type: 'auto', is_active: true },
+    });
+
+    let refreshed = 0;
+    let errors = 0;
+
+    for (const collection of autoCollections) {
+      try {
+        await this.refreshCollection(collection.id);
+        refreshed++;
+      } catch (error) {
+        errors++;
+        this.logger.error(`Failed to refresh "${collection.name}": ${error.message}`);
+      }
+    }
+
+    const elapsed = Date.now() - startTime;
+    this.logger.log(
+      `⏰ Cron complete: ${refreshed}/${autoCollections.length} refreshed, ${errors} errors (${elapsed}ms)`,
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // PRIVATE HELPERS
+  // ═══════════════════════════════════════════════════════════════
+
+  private validateRules(rules: CollectionRules): void {
+    if (rules.sort) {
+      const validSortFields = ['createdAt', 'sales', 'rating', 'price', 'name'];
+      if (!validSortFields.includes(rules.sort.field)) {
+        throw new BadRequestException(
+          `Invalid sort field "${rules.sort.field}". Valid: ${validSortFields.join(', ')}`,
+        );
+      }
+      if (!['ASC', 'DESC'].includes(rules.sort.order)) {
+        throw new BadRequestException('Sort order must be "ASC" or "DESC"');
+      }
+    }
+
+    if (rules.limit !== undefined && (rules.limit < 1 || rules.limit > 100)) {
+      throw new BadRequestException('Limit must be between 1 and 100');
+    }
+  }
+
+  /**
+   * Parses relative date strings like "30 days" or ISO dates.
+   */
+  private parseRelativeDate(input: string): Date {
+    // Try relative format: "N days", "N hours", "N weeks"
+    const relativeMatch = input.match(/^(\d+)\s*(days?|hours?|weeks?|months?)$/i);
+    if (relativeMatch) {
+      const amount = parseInt(relativeMatch[1], 10);
+      const unit = relativeMatch[2].toLowerCase();
+      const now = new Date();
+
+      switch (true) {
+        case unit.startsWith('day'):
+          now.setDate(now.getDate() - amount);
+          break;
+        case unit.startsWith('hour'):
+          now.setHours(now.getHours() - amount);
+          break;
+        case unit.startsWith('week'):
+          now.setDate(now.getDate() - amount * 7);
+          break;
+        case unit.startsWith('month'):
+          now.setMonth(now.getMonth() - amount);
+          break;
+      }
+      return now;
+    }
+
+    // Try ISO date
+    const date = new Date(input);
+    if (isNaN(date.getTime())) {
+      throw new BadRequestException(`Invalid date format: "${input}". Use ISO date or "N days/hours/weeks/months"`);
+    }
+    return date;
+  }
+
+  private generateSlug(name: string): string {
+    return name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+  }
+}

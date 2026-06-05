@@ -7,9 +7,26 @@ import helmet from 'helmet';
 
 
 async function bootstrap() {
+  const logger = new Logger('Bootstrap');
   const app = await NestFactory.create(AppModule, {
     logger: ['error', 'warn', 'log', 'debug', 'verbose'],
   });
+
+  // ─── Startup Environment Check ─────────────────────────────────
+  const nodeEnv = process.env.NODE_ENV || 'development';
+  const dbSync = process.env.DB_SYNCHRONIZE === 'true';
+
+  logger.log(`🚀 Starting application in ${nodeEnv.toUpperCase()} mode`);
+
+  if (dbSync) {
+    logger.warn('⚠️  DB_SYNCHRONIZE is ENABLED — schema will auto-sync');
+    if (nodeEnv === 'production') {
+      logger.error('🚨 CRITICAL: DB_SYNCHRONIZE should NEVER be true in production!');
+      throw new Error('Invalid production configuration: DB_SYNCHRONIZE=true');
+    }
+  } else {
+    logger.log('✅ DB_SYNCHRONIZE is DISABLED — using migrations only');
+  }
 
   // Global prefix
   app.setGlobalPrefix('api/v1');

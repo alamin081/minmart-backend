@@ -4,26 +4,28 @@ import {
   IsNumber,
   IsOptional,
   IsBoolean,
+  IsEnum,
   MaxLength,
   Min,
   ValidateNested,
   IsArray,
-  ArrayMinSize,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { CreateVariantDto } from './create-variant.dto';
+import { UnitType } from '../../common/enums/unit-type.enum';
 
 /**
- * DUAL-MODE Product Creation DTO:
+ * Product Creation DTO
  *
- * MODE 1 — Legacy (backward compatible):
- *   Send { name, price, sku, ... } without `variants[]`
- *   → System auto-creates a default variant from product-level fields
+ * MODE 1 — Simple product (backward compatible):
+ *   Send { name, price, sku, quantity, unit, ... } without `variants[]`
+ *   → System auto-creates a default variant from these fields
+ *   → These fields are NOT stored on the product — they become the variant
  *
- * MODE 2 — Variant-first (new architecture):
+ * MODE 2 — Multi-variant product:
  *   Send { name, description, variants: [...] }
- *   → Product becomes master container, all pricing at variant level
- *   → product.price/sku/weight auto-synced from default variant
+ *   → Product is a master container, all pricing at variant level
+ *   → product.defaultVariant is set to the first (or marked default) variant
  */
 export class CreateProductDto {
   @IsNotEmpty()
@@ -35,9 +37,9 @@ export class CreateProductDto {
   @IsString()
   description?: string;
 
-  // ─── Legacy fields (optional in variant-first mode) ─────────────
-  // When `variants[]` is provided, these are ignored.
-  // When no variants, these are used to auto-create a default variant.
+  // ─── Variant Shorthand Fields (for simple product creation) ─────
+  // These are used ONLY when `variants[]` is not provided.
+  // They create a single default variant — NOT stored on the product table.
 
   @IsOptional()
   @Type(() => Number)
@@ -67,6 +69,22 @@ export class CreateProductDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   cost_price?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0.001, { message: 'Quantity must be greater than 0' })
+  quantity?: number;
+
+  @IsOptional()
+  @IsEnum(UnitType, { message: 'Invalid unit type' })
+  unit?: UnitType;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  compare_at_price?: number;
 
   // ─── Master product fields ─────────────────────────────────────
 
@@ -103,7 +121,7 @@ export class CreateProductDto {
   @IsString()
   keywords?: string;
 
-  // ─── Variant-first mode ────────────────────────────────────────
+  // ─── Multi-variant mode ────────────────────────────────────────
 
   @IsOptional()
   @IsArray()

@@ -17,6 +17,11 @@ export class OrderItemDto {
   @IsNumber()
   product_id: number;
 
+  @IsNotEmpty({ message: 'variant_id is required — specify which variant to order' })
+  @Type(() => Number)
+  @IsNumber()
+  variant_id: number;
+
   @IsNotEmpty()
   @Type(() => Number)
   @IsNumber()

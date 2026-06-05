@@ -3,9 +3,12 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { MailerModule } from '@nestjs-modules/mailer';
 import { EventEmitterModule } from '@nestjs/event-emitter';
+import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { APP_GUARD } from '@nestjs/core';
 import { JwtModule } from '@nestjs/jwt';
+import { getDatabaseConfig } from './config/database.config';
+import { validateEnvironment } from './config/env.validation';
 
 // Common
 import { RequestLoggerMiddleware } from './common/middleware/request-logger.middleware';
@@ -42,14 +45,21 @@ import { SettingsModule } from './settings/settings.module';
 import { AuditModule } from './audit/audit.module';
 import { TaxesModule } from './taxes/taxes.module';
 import { RefundsModule } from './refunds/refunds.module';
+import { CollectionsModule } from './collections/collections.module';
 
 @Module({
   imports: [
     // ─── Config ───────────────────────────────────────────────
-    ConfigModule.forRoot({ isGlobal: true }),
+    ConfigModule.forRoot({
+      isGlobal: true,
+      validate: validateEnvironment,
+    }),
 
     // ─── Event Emitter ────────────────────────────────────────
     EventEmitterModule.forRoot(),
+
+    // ─── Scheduler (Cron) ─────────────────────────────────────
+    ScheduleModule.forRoot(),
 
     // ─── Rate Limiting ────────────────────────────────────────
     ThrottlerModule.forRootAsync({
@@ -63,17 +73,7 @@ import { RefundsModule } from './refunds/refunds.module';
     // ─── Database ─────────────────────────────────────────────
     TypeOrmModule.forRootAsync({
       inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
-        type: 'postgres',
-        host: config.get('DB_HOST') || 'localhost',
-        port: config.get<number>('DB_PORT') || 5432,
-        username: config.get('DB_USERNAME') || 'postgres',
-        password: config.get('DB_PASSWORD') || 'alamin',
-        database: config.get('DB_DATABASE') || 'MIN_MART',
-        synchronize: config.get('DB_SYNCHRONIZE') === 'true',
-        autoLoadEntities: true,
-        logging: config.get('NODE_ENV') === 'development' ? ['error', 'warn'] : ['error'],
-      }),
+      useFactory: getDatabaseConfig,
     }),
 
     // ─── Mail ─────────────────────────────────────────────────
@@ -135,6 +135,7 @@ import { RefundsModule } from './refunds/refunds.module';
     AuditModule,
     TaxesModule,
     RefundsModule,
+    CollectionsModule,
   ],
   providers: [
     // Global JWT Auth Guard — applies to ALL routes, use @Public() to skip

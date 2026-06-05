@@ -11,12 +11,15 @@ import { Order } from './entities/order.entity';
 import { OrderItem } from './entities/order-item.entity';
 import { OrderStatusHistory } from './entities/order-status-history.entity';
 import { Product } from '../products/entities/product.entity';
+import { ProductVariant } from '../products/entities/product-variant.entity';
+import { ProductImage } from '../product-images/entities/product-image.entity';
 import { InventoryService } from '../inventory/inventory.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
 import { OrderStatus, ORDER_STATUS_TRANSITIONS } from '../common/enums/order-status.enum';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { PaginatedResult } from '../common/interfaces/paginated-result.interface';
+import { VariantAttributeSnapshot } from './interfaces/order-item-snapshot.interface';
 
 @Injectable()
 export class OrdersService {
@@ -31,13 +34,18 @@ export class OrdersService {
     private readonly statusHistoryRepo: Repository<OrderStatusHistory>,
     @InjectRepository(Product)
     private readonly productRepo: Repository<Product>,
+    @InjectRepository(ProductVariant)
+    private readonly variantRepo: Repository<ProductVariant>,
+    @InjectRepository(ProductImage)
+    private readonly imageRepo: Repository<ProductImage>,
     private readonly inventoryService: InventoryService,
     private readonly eventEmitter: EventEmitter2,
     @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
   /**
-   * Create a new order with stock reservation
+   * Create a new order with COMPLETE snapshot capture.
+   * Every field needed for invoices/display is captured at order time.
    */
   async create(userId: number, dto: CreateOrderDto): Promise<Order> {
     const queryRunner = this.dataSource.createQueryRunner();
@@ -48,27 +56,41 @@ export class OrdersService {
 
     try {
       let totalAmount = 0;
+      let totalDiscount = 0;
+      let totalTax = 0;
       const orderItems: Partial<OrderItem>[] = [];
 
       for (const item of dto.items) {
+        // Validate product
         const product = await queryRunner.manager.findOne(Product, {
           where: { id: item.product_id, status: 'ACTIVE' },
+          relations: ['images'],
         });
-
         if (!product) {
           throw new NotFoundException(`Product with ID ${item.product_id} not found or inactive`);
         }
 
-        const unitPrice = Number(product.discount_price || product.price);
-        const itemTotal = unitPrice * item.quantity;
-        totalAmount += itemTotal;
+        // Validate variant belongs to product (load attribute_values for snapshot)
+        const variant = await queryRunner.manager.findOne(ProductVariant, {
+          where: { id: item.variant_id, product: { id: item.product_id } },
+          relations: ['attribute_values', 'attribute_values.attribute_value', 'attribute_values.attribute_value.attribute'],
+        });
+        if (!variant) {
+          throw new NotFoundException(
+            `Variant ${item.variant_id} not found for product ${item.product_id}`,
+          );
+        }
+
+        // ── Capture complete snapshot ──
+        const snapshot = this.captureItemSnapshot(product, variant, item.quantity);
+        totalAmount += snapshot.total_price || 0;
+        totalDiscount += snapshot.discount_applied || 0;
+        totalTax += snapshot.tax_amount || 0;
 
         orderItems.push({
           product,
-          product_name: product.name,
-          quantity: item.quantity,
-          unit_price: unitPrice,
-          total_price: itemTotal,
+          variant,
+          ...snapshot,
         });
       }
 
@@ -78,9 +100,8 @@ export class OrdersService {
         reservedStockItems.push({ productId: item.product_id, quantity: item.quantity });
       }
 
-      const discountAmount = 0;
       const deliveryCharge = 0;
-      const finalAmount = totalAmount - discountAmount + deliveryCharge;
+      const finalAmount = totalAmount - totalDiscount + totalTax + deliveryCharge;
       const orderNumber = this.generateOrderNumber();
 
       const orderData = queryRunner.manager.create(Order, {
@@ -88,7 +109,7 @@ export class OrdersService {
         user: { id: userId } as any,
         status: OrderStatus.PENDING,
         total_amount: totalAmount,
-        discount_amount: discountAmount,
+        discount_amount: totalDiscount,
         delivery_charge: deliveryCharge,
         final_amount: finalAmount,
         shipping_address: dto.shipping_address,
@@ -119,12 +140,11 @@ export class OrdersService {
         totalAmount: finalAmount,
       });
 
-      this.logger.log(`Order ${orderNumber} created for user ${userId}`);
+      this.logger.log(`Order ${orderNumber} created for user ${userId} with full snapshots`);
 
       return savedOrder;
     } catch (error) {
       await queryRunner.rollbackTransaction();
-      // Compensate reserved stock if any
       for (const item of reservedStockItems) {
         try {
           await this.inventoryService.releaseStock(item.productId, item.quantity);
@@ -155,7 +175,6 @@ export class OrdersService {
       throw new NotFoundException('Order not found');
     }
 
-    // Validate status transition
     const validTransitions = ORDER_STATUS_TRANSITIONS[order.status];
     if (!validTransitions.includes(dto.status)) {
       throw new BadRequestException(
@@ -167,20 +186,17 @@ export class OrdersService {
     order.status = dto.status;
     await this.orderRepo.save(order);
 
-    // Log status change
     await this.logStatusChange(order, previousStatus, dto.status, changedBy, dto.note);
 
-    // Handle stock on delivery completion
     if (dto.status === OrderStatus.DELIVERED) {
       for (const item of order.items) {
         await this.inventoryService.confirmStockDeduction(
-          item.product.id,
+          item.product?.id,
           item.quantity,
         );
       }
     }
 
-    // Emit event
     this.eventEmitter.emit('order.status_changed', {
       orderId: order.id,
       orderNumber: order.order_number,
@@ -232,10 +248,11 @@ export class OrdersService {
 
       await queryRunner.commitTransaction();
 
-      // Release reserved stock outside transaction or as part of compensation loop
       for (const item of order.items) {
-        await this.inventoryService.releaseStock(item.product.id, item.quantity);
-        stockReleasedItems.push({ productId: item.product.id, quantity: item.quantity });
+        if (item.product?.id) {
+          await this.inventoryService.releaseStock(item.product.id, item.quantity);
+          stockReleasedItems.push({ productId: item.product.id, quantity: item.quantity });
+        }
       }
 
       this.eventEmitter.emit('order.cancelled', {
@@ -246,7 +263,6 @@ export class OrdersService {
       return order;
     } catch (error) {
       await queryRunner.rollbackTransaction();
-      // Compensate if stock was released prematurely (normally releaseStock shouldn't fail if we do it after returning, but placed here to be safe)
       for (const item of stockReleasedItems) {
         try {
           await this.inventoryService.reserveStock(item.productId, item.quantity);
@@ -272,7 +288,8 @@ export class OrdersService {
       .createQueryBuilder('order')
       .leftJoinAndSelect('order.user', 'user')
       .leftJoinAndSelect('order.items', 'items')
-      .leftJoinAndSelect('items.product', 'product');
+      .leftJoinAndSelect('items.product', 'product')
+      .leftJoinAndSelect('items.variant', 'variant');
 
     if (status) {
       qb.andWhere('order.status = :status', { status });
@@ -298,7 +315,7 @@ export class OrdersService {
 
     const [data, total] = await this.orderRepo.findAndCount({
       where: { user: { id: userId } },
-      relations: ['items', 'items.product'],
+      relations: ['items', 'items.product', 'items.variant'],
       order: { created_at: sortOrder as 'ASC' | 'DESC' },
       skip: (page - 1) * limit,
       take: limit,
@@ -316,7 +333,7 @@ export class OrdersService {
   async findOne(id: number): Promise<Order> {
     const order = await this.orderRepo.findOne({
       where: { id },
-      relations: ['items', 'items.product', 'user', 'status_history', 'status_history.changed_by'],
+      relations: ['items', 'items.product', 'items.variant', 'user', 'status_history', 'status_history.changed_by'],
     });
 
     if (!order) {
@@ -332,7 +349,7 @@ export class OrdersService {
   async findByOrderNumber(orderNumber: string): Promise<Order> {
     const order = await this.orderRepo.findOne({
       where: { order_number: orderNumber },
-      relations: ['items', 'items.product', 'user'],
+      relations: ['items', 'items.product', 'items.variant', 'user'],
     });
 
     if (!order) {
@@ -343,6 +360,96 @@ export class OrdersService {
   }
 
   // ─── Private Helpers ──────────────────────────────────────────
+
+  /**
+   * Captures a COMPLETE snapshot of a line item at order time.
+   * This data is immutable — used for invoices and order history forever.
+   */
+  private captureItemSnapshot(
+    product: Product,
+    variant: ProductVariant,
+    orderQuantity: number,
+  ): Partial<OrderItem> {
+    const price = Number(variant.price);
+    const discountPrice = variant.discount_price ? Number(variant.discount_price) : null;
+    const compareAtPrice = variant.compare_at_price ? Number(variant.compare_at_price) : null;
+
+    // Effective unit price (discount_price takes priority)
+    const unitPrice = discountPrice || price;
+
+    // Discount: difference between regular price and effective price per unit
+    const discountPerUnit = discountPrice ? (price - discountPrice) : 0;
+    const discountApplied = discountPerUnit * orderQuantity;
+
+    // Tax: placeholder (0) — plug in tax service later
+    const taxAmount = 0;
+
+    // Total for this line item
+    const totalPrice = unitPrice * orderQuantity;
+
+    // Primary image URL
+    const imageUrl = this.getPrimaryImageUrl(product);
+
+    // Variant attributes snapshot
+    const attributes = this.captureVariantAttributes(variant);
+
+    return {
+      // Product snapshot
+      product_name: product.name,
+      product_slug: product.slug || undefined,
+      product_image_url: imageUrl || undefined,
+
+      // Variant snapshot
+      variant_name: variant.name || undefined,
+      variant_sku: variant.sku,
+      variant_unit: variant.unit || null,
+      variant_quantity: variant.quantity ? Number(variant.quantity) : undefined,
+      variant_attributes: attributes,
+
+      // Pricing snapshot
+      quantity: orderQuantity,
+      unit_price: unitPrice,
+      compare_at_price: compareAtPrice ?? undefined,
+      discount_applied: discountApplied,
+      tax_amount: taxAmount,
+      total_price: totalPrice,
+    };
+  }
+
+  /**
+   * Resolves primary image URL for snapshot.
+   * Uses the API endpoint format: /api/images/{id}
+   */
+  private getPrimaryImageUrl(product: Product): string | null {
+    if (!product.images || product.images.length === 0) return null;
+
+    // Find primary image (lowest sort_order)
+    const sorted = [...product.images].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+    const primary = sorted[0];
+
+    // If cloud URL exists, prefer it; otherwise use API endpoint
+    if (primary.image_url) {
+      return primary.image_url;
+    }
+
+    return `/api/images/${primary.id}`;
+  }
+
+  /**
+   * Captures variant attribute key-value pairs for JSONB storage.
+   */
+  private captureVariantAttributes(variant: ProductVariant): VariantAttributeSnapshot[] {
+    if (!variant.attribute_values || variant.attribute_values.length === 0) {
+      return [];
+    }
+
+    return variant.attribute_values
+      .filter(av => av.attribute_value)
+      .map(av => ({
+        name: av.attribute_value?.attribute?.name || 'Unknown',
+        value: av.attribute_value?.value || '',
+      }));
+  }
 
   private async logStatusChange(
     order: Order,

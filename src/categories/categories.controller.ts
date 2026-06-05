@@ -22,29 +22,13 @@ import { Role } from '../common/enums/role.enum';
 export class CategoriesController {
   constructor(private readonly service: CategoriesService) {}
 
+  // ─── Admin CRUD ────────────────────────────────────────────
+
   @Post()
   @UseGuards(RolesGuard)
   @Roles(Role.ADMIN)
   create(@Body() dto: CreateCategoryDto) {
     return this.service.create(dto);
-  }
-
-  @Public()
-  @Get()
-  findAll() {
-    return this.service.findAll();
-  }
-
-  @Public()
-  @Get('tree')
-  getTree() {
-    return this.service.getTree();
-  }
-
-  @Public()
-  @Get(':id')
-  findOne(@Param('id', ParseIntPipe) id: number) {
-    return this.service.findOneWithProducts(id);
   }
 
   @Patch(':id')
@@ -62,6 +46,67 @@ export class CategoriesController {
   @Roles(Role.ADMIN)
   remove(@Param('id', ParseIntPipe) id: number) {
     return this.service.remove(id);
+  }
+
+  // ─── Public: List & Tree ───────────────────────────────────
+  // NOTE: Named routes (tree, featured, level, menu, slug) MUST be
+  // registered BEFORE the :id param route to avoid NestJS matching
+  // "featured" as an ID.
+
+  @Public()
+  @Get()
+  findAll() {
+    return this.service.findAll();
+  }
+
+  @Public()
+  @Get('tree')
+  getTree() {
+    return this.service.getTree();
+  }
+
+  @Public()
+  @Get('featured')
+  getFeatured() {
+    return this.service.getFeatured();
+  }
+
+  @Public()
+  @Get('homepage')
+  getHomepage() {
+    return this.service.getHomepageCategories();
+  }
+
+  @Public()
+  @Get('menu')
+  getMenu() {
+    return this.service.getMenuCategories();
+  }
+
+  @Public()
+  @Get('level/:level')
+  getByLevel(@Param('level', ParseIntPipe) level: number) {
+    return this.service.getByLevel(level);
+  }
+
+  @Public()
+  @Get('slug/:slug')
+  findBySlug(@Param('slug') slug: string) {
+    return this.service.findBySlug(slug);
+  }
+
+  // ─── Public: Single category (must be LAST — :id is a catch-all) ──
+
+  @Public()
+  @Get(':id')
+  findOne(@Param('id', ParseIntPipe) id: number) {
+    return this.service.findOneWithProducts(id);
+  }
+
+  @Public()
+  @Get(':id/breadcrumbs')
+  getBreadcrumbs(@Param('id', ParseIntPipe) id: number) {
+    return this.service.getBreadcrumbs(id);
   }
 
   @Public()

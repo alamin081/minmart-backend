@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 import { Cart } from './entities/cart.entity';
 import { CartItem } from './entities/cart-item.entity';
 import { Product } from '../products/entities/product.entity';
+import { ProductVariant } from '../products/entities/product-variant.entity';
 import { AddCartItemDto } from './dto/add-cart-item.dto';
 import { UpdateCartItemDto } from './dto/update-cart-item.dto';
 
@@ -16,6 +17,8 @@ export class CartService {
     private readonly cartItemRepo: Repository<CartItem>,
     @InjectRepository(Product)
     private readonly productRepo: Repository<Product>,
+    @InjectRepository(ProductVariant)
+    private readonly variantRepo: Repository<ProductVariant>,
   ) {}
 
   /**
@@ -24,7 +27,12 @@ export class CartService {
   async getCart(userId: number): Promise<Cart> {
     let cart = await this.cartRepo.findOne({
       where: { user: { id: userId } },
-      relations: ['items', 'items.product', 'items.product.images'],
+      relations: [
+        'items',
+        'items.product',
+        'items.product.images',
+        'items.variant',
+      ],
     });
 
     if (!cart) {
@@ -36,30 +44,46 @@ export class CartService {
   }
 
   /**
-   * Add item to cart (or increment quantity if already exists)
+   * Add item to cart (or increment quantity if same variant already exists)
+   * Price is ALWAYS sourced from the variant — never from product.
    */
   async addItem(userId: number, dto: AddCartItemDto): Promise<Cart> {
     const cart = await this.getCart(userId);
 
+    // Validate product exists
     const product = await this.productRepo.findOne({ where: { id: dto.product_id } });
     if (!product) {
       throw new NotFoundException('Product not found');
     }
 
-    // Check if product already in cart
+    // Validate variant exists and belongs to the product
+    const variant = await this.variantRepo.findOne({
+      where: { id: dto.variant_id, product: { id: dto.product_id } },
+    });
+    if (!variant) {
+      throw new NotFoundException(
+        `Variant ${dto.variant_id} not found for product ${dto.product_id}`,
+      );
+    }
+
+    // Deduplicate by variant_id (not product_id)
+    // "Rice 1KG" and "Rice 5KG" are separate cart items
     const existingItem = cart.items.find(
-      (item) => item.product.id === dto.product_id,
+      (item) => item.variant?.id === dto.variant_id,
     );
 
     if (existingItem) {
       existingItem.quantity += dto.quantity || 1;
+      // Refresh price from variant (in case it changed)
+      existingItem.unit_price = Number(variant.discount_price || variant.price);
       await this.cartItemRepo.save(existingItem);
     } else {
       const newItem = this.cartItemRepo.create({
         cart,
         product,
+        variant,
         quantity: dto.quantity || 1,
-        unit_price: Number(product.discount_price || product.price || 0),
+        unit_price: Number(variant.discount_price || variant.price),
       });
       await this.cartItemRepo.save(newItem);
     }

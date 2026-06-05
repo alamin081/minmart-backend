@@ -42,4 +42,9 @@ export class ProductFilterDto extends PaginationQueryDto {
   @IsOptional()
   @IsIn(['ACTIVE', 'INACTIVE'])
   status?: string;
+
+  /** Comma-separated tags filter (e.g., "organic,new,sale") */
+  @IsOptional()
+  @IsString()
+  tags?: string;
 }

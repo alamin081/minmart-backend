@@ -10,6 +10,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { OrdersService } from './orders.service';
+import { InvoiceService } from './invoice.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -21,7 +22,10 @@ import { OrderStatus } from '../common/enums/order-status.enum';
 
 @Controller('orders')
 export class OrdersController {
-  constructor(private readonly ordersService: OrdersService) {}
+  constructor(
+    private readonly ordersService: OrdersService,
+    private readonly invoiceService: InvoiceService,
+  ) {}
 
   @Post()
   create(
@@ -49,6 +53,15 @@ export class OrdersController {
   @Get(':id')
   findOne(@Param('id', ParseIntPipe) id: number) {
     return this.ordersService.findOne(id);
+  }
+
+  /**
+   * Generate invoice from SNAPSHOT data only.
+   * Works even if the product/variant has been deleted.
+   */
+  @Get(':id/invoice')
+  getInvoice(@Param('id', ParseIntPipe) id: number) {
+    return this.invoiceService.generateInvoice(id);
   }
 
   @Patch(':id/status')

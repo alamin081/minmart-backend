@@ -6,12 +6,17 @@ import { ProductVariant } from './entities/product-variant.entity';
 import { ProductAttribute } from './entities/product-attribute.entity';
 import { ProductAttributeValue } from './entities/product-attribute-value.entity';
 import { ProductVariantAttributeValue } from './entities/product-variant-attribute-value.entity';
+import { ProductTag } from './entities/product-tag.entity';
+import { VALID_PRODUCT_TAGS } from '../common/enums/product-tag.enum';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { CreateVariantDto } from './dto/create-variant.dto';
 import { UpdateVariantDto } from './dto/update-variant.dto';
 import { ProductFilterDto } from './dto/product-filter.dto';
 import { PaginatedResult } from '../common/interfaces/paginated-result.interface';
+import { UnitType } from '../common/enums/unit-type.enum';
+import { formatUnit, validateQuantityForUnit } from '../common/utils/unit.utils';
+import { formatUnitWithAutoConversion, compareQuantities } from '../common/utils/unit-conversion.utils';
 
 @Injectable()
 export class ProductsService {
@@ -28,6 +33,8 @@ export class ProductsService {
     private readonly attributeValueRepository: Repository<ProductAttributeValue>,
     @InjectRepository(ProductVariantAttributeValue)
     private readonly variantAttrValueRepository: Repository<ProductVariantAttributeValue>,
+    @InjectRepository(ProductTag)
+    private readonly tagRepository: Repository<ProductTag>,
     private readonly dataSource: DataSource,
   ) {}
 
@@ -39,7 +46,9 @@ export class ProductsService {
    * DUAL-MODE CREATE:
    * - Without `variants[]`: Simple product → auto-creates default variant
    * - With `variants[]`: Multi-variant product
-   * Fully backward compatible with existing frontend.
+   *
+   * Product has NO price/sku columns — all pricing lives on variants.
+   * product.defaultVariant points to the "primary" variant.
    */
   async create(dto: CreateProductDto): Promise<any> {
     const queryRunner = this.dataSource.createQueryRunner();
@@ -49,7 +58,7 @@ export class ProductsService {
     try {
       const slug = this.generateSlug(dto.name);
 
-      // 1. Create the product (master container)
+      // 1. Create the product (master container — no price fields)
       const productData: DeepPartial<Product> = {
         name: dto.name,
         slug,
@@ -61,15 +70,11 @@ export class ProductsService {
         meta_title: dto.meta_title,
         meta_description: dto.meta_description,
         keywords: dto.keywords,
-        // Legacy fields — will be synced from default variant
-        price: dto.price ?? null,
-        discount_price: dto.discount_price ?? null,
-        sku: dto.sku ?? null,
-        weight: dto.weight ?? null,
-        cost_price: dto.cost_price ?? null,
       };
       const product = queryRunner.manager.create(Product, productData);
       const savedProduct = await queryRunner.manager.save(Product, product);
+
+      let defaultVariant: ProductVariant;
 
       // 2. Handle variants
       if (!dto.variants || dto.variants.length === 0) {
@@ -77,17 +82,22 @@ export class ProductsService {
         if (!dto.price && dto.price !== 0) {
           throw new BadRequestException('Either provide variants[] or product-level price/sku');
         }
-        await this.createDefaultVariant(queryRunner, savedProduct, dto);
+        defaultVariant = await this.createDefaultVariant(queryRunner, savedProduct, dto);
         this.logger.log(`Simple product "${dto.name}" created with default variant`);
       } else {
         // VARIANT-FIRST MODE: Create all variants
         await this.validateVariants(dto.variants);
-        let hasDefault = false;
+        let defaultVariantDto: CreateVariantDto | null = null;
 
         for (let i = 0; i < dto.variants.length; i++) {
           const vDto = dto.variants[i];
+
+          // Validate unit-quantity consistency
+          this.validateUnitQuantity(vDto);
+          this.validateVariantPricing(vDto);
+
           const isDefault = vDto.is_default ?? (i === 0);
-          if (isDefault) hasDefault = true;
+          if (isDefault && !defaultVariantDto) defaultVariantDto = vDto;
 
           const variant = queryRunner.manager.create(ProductVariant, {
             product: savedProduct,
@@ -98,11 +108,19 @@ export class ProductsService {
             discount_price: vDto.discount_price,
             cost_price: vDto.cost_price,
             weight: vDto.weight,
+            quantity: vDto.quantity,
+            unit: vDto.unit,
+            compare_at_price: vDto.compare_at_price,
             is_active: vDto.is_active ?? true,
             is_default: isDefault,
             sort_order: i,
           });
           const savedVariant = await queryRunner.manager.save(ProductVariant, variant);
+
+          // Track the default variant
+          if (isDefault) {
+            defaultVariant = savedVariant;
+          }
 
           // Map attribute values if provided
           if (vDto.attribute_value_ids?.length) {
@@ -116,19 +134,12 @@ export class ProductsService {
           }
         }
 
-        // Sync product-level fields from default variant
-        const defaultVariant = dto.variants.find((v, i) => v.is_default || i === 0);
-        if (defaultVariant) {
-          savedProduct.price = defaultVariant.price;
-          savedProduct.discount_price = defaultVariant.discount_price ?? null;
-          savedProduct.sku = defaultVariant.sku;
-          savedProduct.weight = defaultVariant.weight ?? null;
-          savedProduct.cost_price = defaultVariant.cost_price ?? null;
-          await queryRunner.manager.save(Product, savedProduct);
-        }
-
         this.logger.log(`Multi-variant product "${dto.name}" created with ${dto.variants.length} variants`);
       }
+
+      // 3. Set defaultVariant FK on product
+      savedProduct.defaultVariant = defaultVariant!;
+      await queryRunner.manager.save(Product, savedProduct);
 
       await queryRunner.commitTransaction();
       return this.findOne(savedProduct.id);
@@ -154,6 +165,7 @@ export class ProductsService {
       in_stock,
       is_featured,
       status,
+      tags,
     } = filters;
 
     const qb = this.productRepository
@@ -162,7 +174,9 @@ export class ProductsService {
       .leftJoinAndSelect('product.brand', 'brand')
       .leftJoinAndSelect('product.images', 'images')
       .leftJoinAndSelect('product.inventory', 'inventory')
-      .leftJoinAndSelect('product.variants', 'variants');
+      .leftJoinAndSelect('product.variants', 'variants')
+      .leftJoinAndSelect('product.defaultVariant', 'dv')
+      .leftJoinAndSelect('product.tags', 'tags');
 
     // Search by name or description
     if (search) {
@@ -176,12 +190,12 @@ export class ProductsService {
       qb.andWhere('category.id = :category_id', { category_id });
     }
 
-    // Price range — filter on variant prices for accuracy
+    // Price range — filter on default variant's price
     if (min_price !== undefined) {
-      qb.andWhere('product.price >= :min_price', { min_price });
+      qb.andWhere('dv.price >= :min_price', { min_price });
     }
     if (max_price !== undefined) {
-      qb.andWhere('product.price <= :max_price', { max_price });
+      qb.andWhere('dv.price <= :max_price', { max_price });
     }
 
     if (min_rating !== undefined) {
@@ -204,9 +218,25 @@ export class ProductsService {
       qb.andWhere('product.status = :status', { status: 'ACTIVE' });
     }
 
-    const allowedSortFields = ['created_at', 'price', 'name', 'average_rating', 'total_reviews'];
-    const safeSortBy = allowedSortFields.includes(sortBy) ? sortBy : 'created_at';
-    qb.orderBy(`product.${safeSortBy}`, sortOrder);
+    // Filter by tags (comma-separated)
+    if (tags) {
+      const tagList = tags.split(',').map(t => t.trim().toLowerCase()).filter(Boolean);
+      if (tagList.length > 0) {
+        qb.andWhere(
+          'EXISTS (SELECT 1 FROM product_tags pt WHERE pt.product_id = product.id AND pt.tag IN (:...tagList))',
+          { tagList },
+        );
+      }
+    }
+
+    // Sorting — price sorts use default variant
+    const allowedSortFields = ['created_at', 'name', 'average_rating', 'total_reviews'];
+    if (sortBy === 'price') {
+      qb.orderBy('dv.price', sortOrder);
+    } else {
+      const safeSortBy = allowedSortFields.includes(sortBy) ? sortBy : 'created_at';
+      qb.orderBy(`product.${safeSortBy}`, sortOrder);
+    }
 
     qb.skip((page - 1) * limit).take(limit);
 
@@ -224,7 +254,15 @@ export class ProductsService {
   async findOne(id: number): Promise<any> {
     const product = await this.productRepository.findOne({
       where: { id },
-      relations: ['images', 'inventory', 'category', 'brand', 'variants', 'variants.attribute_values'],
+      relations: [
+        'images',
+        'inventory',
+        'category',
+        'brand',
+        'variants',
+        'variants.attribute_values',
+        'defaultVariant',
+      ],
     });
 
     if (!product) {
@@ -237,14 +275,14 @@ export class ProductsService {
   async update(id: number, dto: UpdateProductDto): Promise<any> {
     const product = await this.productRepository.findOne({
       where: { id },
-      relations: ['variants'],
+      relations: ['variants', 'defaultVariant'],
     });
 
     if (!product) {
       throw new NotFoundException('Product not found');
     }
 
-    // Update master product fields
+    // Update master product fields (no price/sku/weight — those live on variants)
     const updateFields: Partial<Product> = {};
     if (dto.name !== undefined) updateFields.name = dto.name;
     if (dto.description !== undefined) updateFields.description = dto.description;
@@ -261,30 +299,20 @@ export class ProductsService {
       (updateFields as any).brand = { id: dto.brand_id };
     }
 
-    // Legacy field sync — if price/sku/weight passed, also update default variant
-    if (dto.price !== undefined || dto.sku !== undefined || dto.weight !== undefined) {
-      const defaultVariant = product.variants?.find(v => v.is_default) || product.variants?.[0];
-      if (defaultVariant) {
-        if (dto.price !== undefined) {
-          defaultVariant.price = dto.price;
-          updateFields.price = dto.price;
-        }
-        if (dto.sku !== undefined) {
-          defaultVariant.sku = dto.sku;
-          updateFields.sku = dto.sku;
-        }
-        if (dto.weight !== undefined) {
-          defaultVariant.weight = dto.weight;
-          updateFields.weight = dto.weight;
-        }
-        if (dto.discount_price !== undefined) {
-          defaultVariant.discount_price = dto.discount_price;
-          updateFields.discount_price = dto.discount_price;
-        }
-        if (dto.cost_price !== undefined) {
-          defaultVariant.cost_price = dto.cost_price;
-          updateFields.cost_price = dto.cost_price;
-        }
+    // If product-level price/sku fields are passed, update the default variant
+    const defaultVariant = product.defaultVariant || product.variants?.[0];
+    if (defaultVariant) {
+      let variantChanged = false;
+      if (dto.price !== undefined) { defaultVariant.price = dto.price; variantChanged = true; }
+      if (dto.sku !== undefined) { defaultVariant.sku = dto.sku; variantChanged = true; }
+      if (dto.weight !== undefined) { defaultVariant.weight = dto.weight; variantChanged = true; }
+      if (dto.discount_price !== undefined) { defaultVariant.discount_price = dto.discount_price; variantChanged = true; }
+      if (dto.cost_price !== undefined) { defaultVariant.cost_price = dto.cost_price; variantChanged = true; }
+      if (dto.quantity !== undefined) { defaultVariant.quantity = dto.quantity; variantChanged = true; }
+      if (dto.unit !== undefined) { defaultVariant.unit = dto.unit; variantChanged = true; }
+      if (dto.compare_at_price !== undefined) { defaultVariant.compare_at_price = dto.compare_at_price; variantChanged = true; }
+
+      if (variantChanged) {
         await this.variantRepository.save(defaultVariant);
       }
     }
@@ -334,7 +362,7 @@ export class ProductsService {
   async addVariant(productId: number, dto: CreateVariantDto): Promise<any> {
     const product = await this.productRepository.findOne({
       where: { id: productId },
-      relations: ['variants'],
+      relations: ['variants', 'defaultVariant'],
     });
     if (!product) throw new NotFoundException('Product not found');
 
@@ -351,6 +379,10 @@ export class ProductsService {
     if (existingSku) {
       throw new BadRequestException(`SKU "${dto.sku}" already exists`);
     }
+
+    // Validate unit-quantity consistency and pricing
+    this.validateUnitQuantity(dto);
+    this.validateVariantPricing(dto);
 
     const sortOrder = (product.variants?.length ?? 0);
     const isDefault = dto.is_default ?? (sortOrder === 0);
@@ -372,6 +404,9 @@ export class ProductsService {
       discount_price: dto.discount_price,
       cost_price: dto.cost_price,
       weight: dto.weight,
+      quantity: dto.quantity,
+      unit: dto.unit,
+      compare_at_price: dto.compare_at_price,
       is_active: dto.is_active ?? true,
       is_default: isDefault,
       sort_order: sortOrder,
@@ -379,9 +414,11 @@ export class ProductsService {
 
     const saved = await this.variantRepository.save(variant);
 
-    // Sync product-level fields if this is the default
+    // Update product.defaultVariant FK if this is the new default
     if (isDefault) {
-      await this.syncProductFromVariant(productId, saved);
+      await this.productRepository.update(productId, {
+        defaultVariant: { id: saved.id } as any,
+      });
     }
 
     // Map attribute values
@@ -419,21 +456,25 @@ export class ProductsService {
       if (dupName) throw new BadRequestException(`Variant "${dto.name}" already exists for this product`);
     }
 
-    // If setting as default, unset others
+    // Validate unit-quantity consistency and pricing (merge with existing for full picture)
+    const merged = { ...variant, ...dto };
+    this.validateUnitQuantity(merged);
+    this.validateVariantPricing(merged);
+
+    // If setting as default, unset others and update product FK
     if (dto.is_default && !variant.is_default) {
       await this.variantRepository.update(
         { product: { id: productId } },
         { is_default: false },
       );
+      // Update product.defaultVariant FK
+      await this.productRepository.update(productId, {
+        defaultVariant: { id: variantId } as any,
+      });
     }
 
     Object.assign(variant, dto);
-    const saved = await this.variantRepository.save(variant);
-
-    // Sync product-level fields if this is the default variant
-    if (saved.is_default) {
-      await this.syncProductFromVariant(productId, saved);
-    }
+    await this.variantRepository.save(variant);
 
     return this.findOne(productId);
   }
@@ -441,7 +482,7 @@ export class ProductsService {
   async removeVariant(productId: number, variantId: number): Promise<any> {
     const product = await this.productRepository.findOne({
       where: { id: productId },
-      relations: ['variants'],
+      relations: ['variants', 'defaultVariant'],
     });
     if (!product) throw new NotFoundException('Product not found');
 
@@ -453,7 +494,7 @@ export class ProductsService {
       throw new BadRequestException('Cannot delete the last variant. Product must have at least 1 variant.');
     }
 
-    const wasDefault = variant.is_default;
+    const wasDefault = variant.is_default || product.defaultVariant?.id === variantId;
     await this.variantRepository.remove(variant);
 
     // If deleted variant was default, promote next one
@@ -465,7 +506,10 @@ export class ProductsService {
       if (remaining.length > 0) {
         remaining[0].is_default = true;
         await this.variantRepository.save(remaining[0]);
-        await this.syncProductFromVariant(productId, remaining[0]);
+        // Update product.defaultVariant FK
+        await this.productRepository.update(productId, {
+          defaultVariant: { id: remaining[0].id } as any,
+        });
       }
     }
 
@@ -481,9 +525,11 @@ export class ProductsService {
   }
 
   async getDefaultVariant(productId: number): Promise<ProductVariant | null> {
-    return this.variantRepository.findOne({
-      where: { product: { id: productId }, is_default: true },
+    const product = await this.productRepository.findOne({
+      where: { id: productId },
+      relations: ['defaultVariant'],
     });
+    return product?.defaultVariant || null;
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -514,7 +560,8 @@ export class ProductsService {
   // ═══════════════════════════════════════════════════════════════
 
   /**
-   * Creates a default variant for legacy/simple products (backward compatible)
+   * Creates a default variant for simple products (backward compatible).
+   * Returns the saved variant (caller sets it as product.defaultVariant).
    */
   private async createDefaultVariant(queryRunner: any, product: Product, dto: CreateProductDto): Promise<ProductVariant> {
     // Ensure "Default" attribute exists
@@ -538,7 +585,7 @@ export class ProductsService {
       );
     }
 
-    // Create default variant mirroring product fields
+    // Create the default variant with all pricing data
     const variant = queryRunner.manager.create(ProductVariant, {
       product,
       name: 'Standard',
@@ -547,15 +594,14 @@ export class ProductsService {
       discount_price: dto.discount_price,
       cost_price: dto.cost_price,
       weight: dto.weight,
+      quantity: dto.quantity ?? dto.weight ?? null,
+      unit: dto.unit ?? (dto.weight ? UnitType.KG : null),
+      compare_at_price: dto.compare_at_price,
       is_active: true,
       is_default: true,
       sort_order: 0,
     });
     const savedVariant = await queryRunner.manager.save(ProductVariant, variant);
-
-    // Sync product-level fields
-    product.sku = savedVariant.sku;
-    await queryRunner.manager.save(Product, product);
 
     // Map the default attribute value
     await queryRunner.manager.save(
@@ -569,37 +615,21 @@ export class ProductsService {
   }
 
   /**
-   * Syncs deprecated product-level fields from the default variant
-   */
-  private async syncProductFromVariant(productId: number, variant: ProductVariant): Promise<void> {
-    await this.productRepository.update(productId, {
-      price: variant.price,
-      discount_price: variant.discount_price,
-      sku: variant.sku,
-      weight: variant.weight,
-      cost_price: variant.cost_price,
-    });
-  }
-
-  /**
    * Validates variant array for duplicates
    */
   private async validateVariants(variants: CreateVariantDto[]): Promise<void> {
-    // Check duplicate names within the request
     const names = variants.map(v => v.name?.toLowerCase()).filter(Boolean);
     const uniqueNames = new Set(names);
     if (names.length !== uniqueNames.size) {
       throw new BadRequestException('Duplicate variant names in request');
     }
 
-    // Check duplicate SKUs within the request
     const skus = variants.map(v => v.sku);
     const uniqueSkus = new Set(skus);
     if (skus.length !== uniqueSkus.size) {
       throw new BadRequestException('Duplicate variant SKUs in request');
     }
 
-    // Check SKU uniqueness against DB
     for (const sku of skus) {
       const existing = await this.variantRepository.findOne({ where: { sku } });
       if (existing) {
@@ -609,51 +639,136 @@ export class ProductsService {
   }
 
   /**
+   * Validates quantity + unit consistency.
+   */
+  private validateUnitQuantity(data: { quantity?: number; unit?: UnitType }): void {
+    const { quantity, unit } = data;
+    if (quantity != null && unit != null) {
+      const result = validateQuantityForUnit(quantity, unit);
+      if (!result.valid) {
+        throw new BadRequestException(result.error);
+      }
+    }
+  }
+
+  /**
+   * Business logic validation for variant pricing.
+   */
+  private validateVariantPricing(data: {
+    price?: number;
+    compare_at_price?: number;
+    discount_price?: number;
+  }): void {
+    const { price, compare_at_price, discount_price } = data;
+    if (price == null) return;
+
+    if (compare_at_price != null && compare_at_price < price) {
+      throw new BadRequestException(
+        `Compare at price (${compare_at_price}) cannot be less than selling price (${price})`,
+      );
+    }
+
+    if (discount_price != null) {
+      if (discount_price >= price) {
+        throw new BadRequestException(
+          `Discount price (${discount_price}) must be less than regular price (${price})`,
+        );
+      }
+      if (discount_price < 0) {
+        throw new BadRequestException('Discount price cannot be negative');
+      }
+    }
+  }
+
+  /**
    * Transforms raw Product entity into variant-enriched API response.
-   * Backward compatible: keeps all product-level fields + adds variant structure.
+   * Prices come from defaultVariant — no more product-level price fields.
    */
   private transformProductResponse(product: Product): any {
     const variants = product.variants || [];
-    const defaultVariant = variants.find(v => v.is_default) || variants[0] || null;
-    const otherVariants = variants.filter(v => v !== defaultVariant);
+
+    // Sort variants by normalized quantity when possible
+    const sortedVariants = [...variants].sort((a, b) => {
+      if (a.quantity != null && a.unit && b.quantity != null && b.unit) {
+        const comparison = compareQuantities(a.quantity, a.unit, b.quantity, b.unit);
+        if (comparison !== null) return comparison;
+      }
+      return (a.sort_order ?? 0) - (b.sort_order ?? 0);
+    });
+
+    const dv = product.defaultVariant || sortedVariants.find(v => v.is_default) || sortedVariants[0] || null;
 
     return {
-      // All existing product fields (backward compat)
-      ...product,
+      id: product.id,
+      name: product.name,
+      slug: product.slug,
+      description: product.description,
+      status: product.status,
+      is_featured: product.is_featured,
+      average_rating: product.average_rating,
+      total_reviews: product.total_reviews,
+      meta_title: product.meta_title,
+      meta_description: product.meta_description,
+      keywords: product.keywords,
+      created_at: product.created_at,
+      updated_at: product.updated_at,
+      category: product.category,
+      brand: product.brand,
+      images: product.images,
+      inventory: product.inventory,
 
-      // NEW: Structured variant data
-      default_variant: defaultVariant
-        ? {
-            id: defaultVariant.id,
-            name: defaultVariant.name,
-            sku: defaultVariant.sku,
-            price: Number(defaultVariant.price),
-            discount_price: defaultVariant.discount_price ? Number(defaultVariant.discount_price) : null,
-            cost_price: defaultVariant.cost_price ? Number(defaultVariant.cost_price) : null,
-            weight: defaultVariant.weight ? Number(defaultVariant.weight) : null,
-            barcode: defaultVariant.barcode,
-            is_active: defaultVariant.is_active,
-            attribute_values: defaultVariant.attribute_values || [],
-          }
-        : null,
-      variants: variants.map(v => ({
-        id: v.id,
-        name: v.name,
-        sku: v.sku,
-        price: Number(v.price),
-        discount_price: v.discount_price ? Number(v.discount_price) : null,
-        cost_price: v.cost_price ? Number(v.cost_price) : null,
-        weight: v.weight ? Number(v.weight) : null,
-        barcode: v.barcode,
-        is_active: v.is_active,
-        is_default: v.is_default,
-        sort_order: v.sort_order,
-        attribute_values: v.attribute_values || [],
-      })),
+      // Pricing from default variant (backward compatible flat fields)
+      price: dv ? Number(dv.price) : null,
+      discount_price: dv?.discount_price ? Number(dv.discount_price) : null,
+      sku: dv?.sku || null,
+      compare_at_price: dv?.compare_at_price ? Number(dv.compare_at_price) : null,
 
-      // Ensure numeric types for backward compat
-      price: product.price ? Number(product.price) : null,
-      discount_price: product.discount_price ? Number(product.discount_price) : null,
+      // Structured variant data
+      default_variant: dv ? this.transformVariantResponse(dv) : null,
+      variants: sortedVariants.map(v => this.transformVariantResponse(v)),
+    };
+  }
+
+  /**
+   * Transform a single variant for API response.
+   */
+  private transformVariantResponse(v: ProductVariant): any {
+    const price = Number(v.price);
+    const discountPrice = v.discount_price ? Number(v.discount_price) : null;
+    const costPrice = v.cost_price ? Number(v.cost_price) : null;
+    const compareAtPrice = v.compare_at_price ? Number(v.compare_at_price) : null;
+    const quantity = v.quantity ? Number(v.quantity) : null;
+
+    let unitDisplay: string | null = null;
+    if (quantity != null && v.unit) {
+      unitDisplay = formatUnitWithAutoConversion(quantity, v.unit);
+    }
+
+    let discountPercent = 0;
+    if (compareAtPrice && compareAtPrice > price) {
+      discountPercent = Math.round(
+        ((compareAtPrice - price) / compareAtPrice) * 100,
+      );
+    }
+
+    return {
+      id: v.id,
+      name: v.name,
+      sku: v.sku,
+      price,
+      discount_price: discountPrice,
+      cost_price: costPrice,
+      weight: v.weight ? Number(v.weight) : null,
+      quantity,
+      unit: v.unit || null,
+      unit_display: unitDisplay,
+      compare_at_price: compareAtPrice,
+      discount_percent: discountPercent,
+      barcode: v.barcode,
+      is_active: v.is_active,
+      is_default: v.is_default,
+      sort_order: v.sort_order,
+      attribute_values: v.attribute_values || [],
     };
   }
 
@@ -662,4 +777,117 @@ export class ProductsService {
     const suffix = Math.random().toString(36).substring(2, 6);
     return `${base}-${suffix}`;
   }
+
+  // ═══════════════════════════════════════════════════════════════
+  // PRODUCT TAGS
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Add tags to a product (skips duplicates)
+   */
+  async addTags(productId: number, tags: string[]): Promise<ProductTag[]> {
+    const product = await this.productRepository.findOne({ where: { id: productId } });
+    if (!product) throw new NotFoundException(`Product ${productId} not found`);
+
+    this.validateTags(tags);
+
+    const newTags: ProductTag[] = [];
+    for (const tag of tags) {
+      const normalizedTag = tag.toLowerCase().trim();
+
+      // Skip if tag already exists for this product
+      const existing = await this.tagRepository.findOne({
+        where: { product: { id: productId }, tag: normalizedTag },
+      });
+      if (existing) continue;
+
+      const productTag = this.tagRepository.create({
+        product: { id: productId } as any,
+        tag: normalizedTag,
+      });
+      const saved = await this.tagRepository.save(productTag);
+      newTags.push(saved);
+    }
+
+    this.logger.log(`Added ${newTags.length} tags to product ${productId}`);
+    return this.tagRepository.find({ where: { product: { id: productId } } });
+  }
+
+  /**
+   * Remove a single tag from a product
+   */
+  async removeTag(productId: number, tag: string): Promise<void> {
+    const normalizedTag = tag.toLowerCase().trim();
+    const existing = await this.tagRepository.findOne({
+      where: { product: { id: productId }, tag: normalizedTag },
+    });
+
+    if (!existing) {
+      throw new NotFoundException(`Tag "${tag}" not found on product ${productId}`);
+    }
+
+    await this.tagRepository.delete(existing.id);
+    this.logger.log(`Removed tag "${tag}" from product ${productId}`);
+  }
+
+  /**
+   * Replace all tags on a product (bulk update)
+   */
+  async replaceTags(productId: number, tags: string[]): Promise<ProductTag[]> {
+    const product = await this.productRepository.findOne({ where: { id: productId } });
+    if (!product) throw new NotFoundException(`Product ${productId} not found`);
+
+    this.validateTags(tags);
+
+    // Delete all existing tags
+    await this.tagRepository.delete({ product: { id: productId } });
+
+    // Create new tags
+    const normalizedTags = [...new Set(tags.map(t => t.toLowerCase().trim()))];
+    const newTags = normalizedTags.map(tag =>
+      this.tagRepository.create({
+        product: { id: productId } as any,
+        tag,
+      }),
+    );
+
+    const saved = await this.tagRepository.save(newTags);
+    this.logger.log(`Replaced tags on product ${productId}: [${normalizedTags.join(', ')}]`);
+    return saved;
+  }
+
+  /**
+   * Get all unique tags across all products
+   */
+  async getAllUniqueTags(): Promise<{ tag: string; count: number }[]> {
+    const result = await this.tagRepository
+      .createQueryBuilder('pt')
+      .select('pt.tag', 'tag')
+      .addSelect('COUNT(*)::int', 'count')
+      .groupBy('pt.tag')
+      .orderBy('count', 'DESC')
+      .getRawMany();
+
+    return result;
+  }
+
+  /**
+   * Get tags for a specific product
+   */
+  async getProductTags(productId: number): Promise<ProductTag[]> {
+    return this.tagRepository.find({
+      where: { product: { id: productId } },
+      order: { tag: 'ASC' },
+    });
+  }
+
+  private validateTags(tags: string[]): void {
+    const invalid = tags.filter(t => !VALID_PRODUCT_TAGS.includes(t.toLowerCase().trim() as any));
+    if (invalid.length > 0) {
+      throw new BadRequestException(
+        `Invalid tags: [${invalid.join(', ')}]. Valid tags: ${VALID_PRODUCT_TAGS.join(', ')}`,
+      );
+    }
+  }
 }
+

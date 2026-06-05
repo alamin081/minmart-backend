@@ -7,6 +7,7 @@ import { ProductVariant } from './entities/product-variant.entity';
 import { ProductAttribute } from './entities/product-attribute.entity';
 import { ProductAttributeValue } from './entities/product-attribute-value.entity';
 import { ProductVariantAttributeValue } from './entities/product-variant-attribute-value.entity';
+import { ProductTag } from './entities/product-tag.entity';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { ProductVariantAttributeValue } from './entities/product-variant-attribu
       ProductAttribute,
       ProductAttributeValue,
       ProductVariantAttributeValue,
+      ProductTag,
     ]),
   ],
   controllers: [ProductsController],

@@ -4,7 +4,22 @@ import { Repository, DataSource } from 'typeorm';
 import { Product } from '../products/entities/product.entity';
 import { ProductVariant } from '../products/entities/product-variant.entity';
 import { Category } from '../categories/entities/category.entity';
-import { Brand } from '../brands/entities/brand.entity';
+import { SearchLog } from './entities/search-log.entity';
+
+export interface SearchOptions {
+  query: string;
+  categoryId?: number;
+  brandId?: number;
+  tags?: string[];
+  minPrice?: number;
+  maxPrice?: number;
+  inStock?: boolean;
+  minRating?: number;
+  page?: number;
+  limit?: number;
+  sort?: 'relevance' | 'price_asc' | 'price_desc' | 'rating' | 'newest';
+  userId?: number;
+}
 
 @Injectable()
 export class SearchService implements OnModuleInit {
@@ -17,45 +32,50 @@ export class SearchService implements OnModuleInit {
     private readonly variantRepo: Repository<ProductVariant>,
     @InjectRepository(Category)
     private readonly categoryRepo: Repository<Category>,
+    @InjectRepository(SearchLog)
+    private readonly searchLogRepo: Repository<SearchLog>,
     private readonly dataSource: DataSource,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
-  // INIT: Create full-text search indexes on startup
+  // INIT: Ensure tsvector trigger and indexes exist
   // ═══════════════════════════════════════════════════════════════
 
   async onModuleInit() {
     try {
-      await this.createSearchIndexes();
-      this.logger.log('Full-text search indexes initialized');
+      await this.ensureSearchInfrastructure();
+      this.logger.log('Full-text search infrastructure verified');
     } catch (err) {
-      this.logger.warn(`Search index creation skipped: ${err.message}`);
+      this.logger.warn(`Search infrastructure check: ${err.message}`);
     }
   }
 
-  private async createSearchIndexes(): Promise<void> {
+  private async ensureSearchInfrastructure(): Promise<void> {
     const queries = [
-      // Products: GIN index on name + description + keywords
+      // Ensure search_vector column exists
       `DO $$ BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_products_search') THEN
-          CREATE INDEX idx_products_search ON products
-          USING GIN (to_tsvector('english', COALESCE(name, '') || ' ' || COALESCE(description, '') || ' ' || COALESCE(keywords, '')));
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_name = 'products' AND column_name = 'search_vector'
+        ) THEN
+          ALTER TABLE products ADD COLUMN search_vector tsvector;
         END IF;
       END $$;`,
 
-      // Product variants: GIN index on name + sku
+      // GIN index on search_vector (the primary search index)
       `DO $$ BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_variants_search') THEN
-          CREATE INDEX idx_variants_search ON product_variants
-          USING GIN (to_tsvector('english', COALESCE(name, '') || ' ' || COALESCE(sku, '')));
+        IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_products_search_vector') THEN
+          CREATE INDEX idx_products_search_vector ON products USING GIN(search_vector);
         END IF;
       END $$;`,
 
-      // Categories: GIN index on name + description
+      // Trigram extension for fuzzy/similarity search
+      `CREATE EXTENSION IF NOT EXISTS pg_trgm;`,
+
+      // Trigram index on name for autocomplete
       `DO $$ BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_categories_search') THEN
-          CREATE INDEX idx_categories_search ON categories
-          USING GIN (to_tsvector('english', COALESCE(name, '') || ' ' || COALESCE(description, '')));
+        IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_products_name_trgm') THEN
+          CREATE INDEX idx_products_name_trgm ON products USING GIN(name gin_trgm_ops);
         END IF;
       END $$;`,
 
@@ -72,39 +92,16 @@ export class SearchService implements OnModuleInit {
         END IF;
       END $$;`,
 
+      // Search logs indexes
       `DO $$ BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_warehouse_stock_variant_wh') THEN
-          CREATE INDEX idx_warehouse_stock_variant_wh ON warehouse_stock (variant_id, warehouse_id);
+        IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_search_logs_normalized') THEN
+          CREATE INDEX idx_search_logs_normalized ON search_logs (normalized_query);
         END IF;
       END $$;`,
 
       `DO $$ BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_stock_movements_variant_type') THEN
-          CREATE INDEX idx_stock_movements_variant_type ON stock_movements (variant_id, type);
-        END IF;
-      END $$;`,
-
-      `DO $$ BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_inventory_batches_variant_status') THEN
-          CREATE INDEX idx_inventory_batches_variant_status ON inventory_batches (variant_id, status);
-        END IF;
-      END $$;`,
-
-      `DO $$ BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_audit_logs_entity') THEN
-          CREATE INDEX idx_audit_logs_entity ON audit_logs (entity_type, entity_id);
-        END IF;
-      END $$;`,
-
-      `DO $$ BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_audit_logs_action') THEN
-          CREATE INDEX idx_audit_logs_action ON audit_logs (action);
-        END IF;
-      END $$;`,
-
-      `DO $$ BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_purchase_orders_status') THEN
-          CREATE INDEX idx_purchase_orders_status ON purchase_orders (status);
+        IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_search_logs_created') THEN
+          CREATE INDEX idx_search_logs_created ON search_logs (created_at);
         END IF;
       END $$;`,
     ];
@@ -113,13 +110,163 @@ export class SearchService implements OnModuleInit {
       try {
         await this.dataSource.query(sql);
       } catch (err) {
-        this.logger.warn(`Index creation warning: ${err.message}`);
+        this.logger.warn(`Index/extension: ${err.message}`);
       }
     }
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // GLOBAL SEARCH — Full-text search (replaces ILIKE)
+  // MAIN SEARCH — Full-text with stored search_vector
+  // ═══════════════════════════════════════════════════════════════
+
+  async search(options: SearchOptions) {
+    const startTime = Date.now();
+    const {
+      query,
+      categoryId,
+      brandId,
+      tags,
+      minPrice,
+      maxPrice,
+      inStock,
+      minRating,
+      page = 1,
+      limit: rawLimit = 20,
+      sort = 'relevance',
+      userId,
+    } = options;
+
+    const limit = Math.min(rawLimit, 100);
+
+    if (!query || query.trim().length === 0) {
+      return this.emptyResult(page, limit);
+    }
+
+    const trimmed = query.trim();
+    const tsQuery = this.prepareSearchQuery(trimmed);
+
+    const qb = this.productRepo
+      .createQueryBuilder('p')
+      .leftJoinAndSelect('p.category', 'category')
+      .leftJoinAndSelect('p.brand', 'brand')
+      .leftJoinAndSelect('p.images', 'images')
+      .leftJoinAndSelect('p.defaultVariant', 'dv')
+      .leftJoinAndSelect('p.tags', 'tags')
+      .where('p.status = :status', { status: 'ACTIVE' });
+
+    // Full-text search using stored search_vector (fast, uses GIN index)
+    if (trimmed.length >= 2) {
+      qb.andWhere(
+        `p.search_vector @@ to_tsquery('english', :tsQuery)`,
+        { tsQuery },
+      );
+      // Add relevance score to results
+      qb.addSelect(
+        `ts_rank_cd(p.search_vector, to_tsquery('english', :tsQuery), 32)`,
+        'relevance_score',
+      );
+    } else {
+      // Single character fallback to ILIKE
+      qb.andWhere('p.name ILIKE :ilike', { ilike: `%${trimmed}%` });
+    }
+
+    // ─── Filters ──────────────────────────────────────────────
+
+    if (categoryId) {
+      qb.andWhere('p.category_id = :categoryId', { categoryId });
+    }
+
+    if (brandId) {
+      qb.andWhere('p.brand_id = :brandId', { brandId });
+    }
+
+    if (tags && tags.length > 0) {
+      qb.andWhere(
+        'EXISTS (SELECT 1 FROM product_tags pt WHERE pt.product_id = p.id AND pt.tag IN (:...searchTags))',
+        { searchTags: tags },
+      );
+    }
+
+    if (minPrice !== undefined) {
+      qb.andWhere('dv.price >= :minPrice', { minPrice });
+    }
+    if (maxPrice !== undefined) {
+      qb.andWhere('dv.price <= :maxPrice', { maxPrice });
+    }
+
+    if (inStock) {
+      qb.andWhere(
+        'EXISTS (SELECT 1 FROM inventory inv WHERE inv.product_id = p.id AND inv.stock - inv.reserved_stock > 0)',
+      );
+    }
+
+    if (minRating !== undefined) {
+      qb.andWhere('p.average_rating >= :minRating', { minRating });
+    }
+
+    // ─── Sorting ──────────────────────────────────────────────
+
+    switch (sort) {
+      case 'price_asc':
+        qb.orderBy('dv.price', 'ASC', 'NULLS LAST');
+        break;
+      case 'price_desc':
+        qb.orderBy('dv.price', 'DESC', 'NULLS LAST');
+        break;
+      case 'newest':
+        qb.orderBy('p.created_at', 'DESC');
+        break;
+      case 'rating':
+        qb.orderBy('p.average_rating', 'DESC')
+          .addOrderBy('p.total_reviews', 'DESC');
+        break;
+      case 'relevance':
+      default:
+        if (trimmed.length >= 2) {
+          qb.orderBy('relevance_score', 'DESC');
+        }
+        qb.addOrderBy('p.average_rating', 'DESC')
+          .addOrderBy('p.total_reviews', 'DESC');
+        break;
+    }
+
+    // ─── Pagination ───────────────────────────────────────────
+
+    qb.skip((page - 1) * limit).take(limit);
+
+    const [products, total] = await qb.getManyAndCount();
+
+    // ─── Build facets from full result set ─────────────────────
+
+    const facets = await this.buildFacets(trimmed, tsQuery, options);
+
+    const executionTime = Date.now() - startTime;
+
+    // ─── Log search asynchronously ────────────────────────────
+
+    this.logSearch(trimmed, total, userId, options, executionTime).catch(() => {});
+
+    return {
+      results: products.map((p) => ({
+        ...p,
+        tags: p.tags?.map((t) => t.tag) || [],
+      })),
+      pagination: {
+        total,
+        page,
+        limit,
+        pages: Math.ceil(total / limit),
+      },
+      filters: facets,
+      meta: {
+        query: trimmed,
+        execution_time_ms: executionTime,
+      },
+    };
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // GLOBAL SEARCH — Full-text search (backward compatible)
   // ═══════════════════════════════════════════════════════════════
 
   async globalSearch(query: string, page = 1, limit = 20) {
@@ -128,33 +275,31 @@ export class SearchService implements OnModuleInit {
     }
 
     const trimmed = query.trim();
-    // Build tsquery: "miniket rice" → "miniket & rice" for AND matching
-    const tsQuery = trimmed.split(/\s+/).map(w => `${w}:*`).join(' & ');
-    const ilikeTerm = `%${trimmed}%`; // Fallback for short queries
+    const tsQuery = this.prepareSearchQuery(trimmed);
+    const ilikeTerm = `%${trimmed}%`;
 
-    // 1. Product search with full-text ranking
+    // 1. Product search using stored search_vector
     const productQb = this.productRepo
       .createQueryBuilder('p')
       .leftJoinAndSelect('p.category', 'category')
       .leftJoinAndSelect('p.brand', 'brand')
       .leftJoinAndSelect('p.images', 'images')
       .leftJoinAndSelect('p.variants', 'variants')
+      .leftJoinAndSelect('p.tags', 'tags')
       .where('p.status = :status', { status: 'ACTIVE' });
 
-    if (trimmed.length >= 3) {
-      // Full-text search with ranking
+    if (trimmed.length >= 2) {
       productQb.andWhere(
-        `to_tsvector('english', COALESCE(p.name, '') || ' ' || COALESCE(p.description, '') || ' ' || COALESCE(p.keywords, '')) @@ to_tsquery('english', :tsQuery)`,
+        `p.search_vector @@ to_tsquery('english', :tsQuery)`,
         { tsQuery },
       );
       productQb.addSelect(
-        `ts_rank(to_tsvector('english', COALESCE(p.name, '') || ' ' || COALESCE(p.description, '') || ' ' || COALESCE(p.keywords, '')), to_tsquery('english', :tsQuery))`,
+        `ts_rank_cd(p.search_vector, to_tsquery('english', :tsQuery), 32)`,
         'search_rank',
       );
       productQb.orderBy('search_rank', 'DESC');
     } else {
-      // Short query fallback to ILIKE
-      productQb.andWhere('(p.name ILIKE :ilike OR p.sku ILIKE :ilike)', { ilike: ilikeTerm });
+      productQb.andWhere('(p.name ILIKE :ilike)', { ilike: ilikeTerm });
       productQb.orderBy('p.average_rating', 'DESC');
     }
 
@@ -170,9 +315,10 @@ export class SearchService implements OnModuleInit {
       .where('v.is_active = true');
 
     if (trimmed.length >= 3) {
+      const variantTs = trimmed.split(/\s+/).map(w => `${w}:*`).join(' & ');
       variantQb.andWhere(
         `to_tsvector('english', COALESCE(v.name, '') || ' ' || COALESCE(v.sku, '')) @@ to_tsquery('english', :tsQuery)`,
-        { tsQuery },
+        { tsQuery: variantTs },
       );
     } else {
       variantQb.andWhere('(v.name ILIKE :ilike OR v.sku ILIKE :ilike)', { ilike: ilikeTerm });
@@ -186,9 +332,10 @@ export class SearchService implements OnModuleInit {
       .where('c.is_active = true');
 
     if (trimmed.length >= 3) {
+      const catTs = trimmed.split(/\s+/).map(w => `${w}:*`).join(' & ');
       categoryQb.andWhere(
-        `to_tsvector('english', COALESCE(c.name, '') || ' ' || COALESCE(c.description, '')) @@ to_tsquery('english', :tsQuery)`,
-        { tsQuery },
+        `to_tsvector('english', COALESCE(c.name, '') || ' ' || COALESCE(c.description, '')) @@ to_tsquery('english', :catTs)`,
+        { catTs },
       );
     } else {
       categoryQb.andWhere('c.name ILIKE :ilike', { ilike: ilikeTerm });
@@ -196,7 +343,7 @@ export class SearchService implements OnModuleInit {
 
     const categories = await categoryQb.take(10).getMany();
 
-    // 4. Build filter facets from results
+    // 4. Build filter facets
     const categoryFacets = [...new Map(
       products.filter(p => p.category).map(p => [p.category.id, { id: p.category.id, name: p.category.name }]),
     ).values()];
@@ -204,6 +351,13 @@ export class SearchService implements OnModuleInit {
     const brandFacets = [...new Map(
       products.filter(p => p.brand).map(p => [p.brand.id, { id: p.brand.id, name: p.brand.name }]),
     ).values()];
+
+    const tagFacets = [...new Set(
+      products.flatMap(p => (p.tags || []).map(t => t.tag)),
+    )];
+
+    // Log search
+    this.logSearch(trimmed, productCount).catch(() => {});
 
     return {
       products: {
@@ -220,12 +374,13 @@ export class SearchService implements OnModuleInit {
       filters: {
         categories: categoryFacets,
         brands: brandFacets,
+        tags: tagFacets,
       },
     };
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // FILTERED SEARCH — Price range, category, brand, availability
+  // FILTERED SEARCH (backward compatible)
   // ═══════════════════════════════════════════════════════════════
 
   async filteredSearch(params: {
@@ -248,13 +403,15 @@ export class SearchService implements OnModuleInit {
       .leftJoinAndSelect('p.brand', 'brand')
       .leftJoinAndSelect('p.images', 'images')
       .leftJoinAndSelect('p.variants', 'variants')
+      .leftJoinAndSelect('p.defaultVariant', 'dv')
+      .leftJoinAndSelect('p.tags', 'tags')
       .where('p.status = :status', { status: 'ACTIVE' });
 
-    // Text search
-    if (params.query && params.query.trim().length >= 3) {
-      const tsQuery = params.query.trim().split(/\s+/).map(w => `${w}:*`).join(' & ');
+    // Text search using stored search_vector
+    if (params.query && params.query.trim().length >= 2) {
+      const tsQuery = this.prepareSearchQuery(params.query.trim());
       qb.andWhere(
-        `to_tsvector('english', COALESCE(p.name, '') || ' ' || COALESCE(p.description, '') || ' ' || COALESCE(p.keywords, '')) @@ to_tsquery('english', :tsQuery)`,
+        `p.search_vector @@ to_tsquery('english', :tsQuery)`,
         { tsQuery },
       );
     } else if (params.query) {
@@ -269,16 +426,16 @@ export class SearchService implements OnModuleInit {
       qb.andWhere('p.brand_id = :bid', { bid: params.brandId });
     }
     if (params.minPrice !== undefined) {
-      qb.andWhere('p.price >= :minPrice', { minPrice: params.minPrice });
+      qb.andWhere('dv.price >= :minPrice', { minPrice: params.minPrice });
     }
     if (params.maxPrice !== undefined) {
-      qb.andWhere('p.price <= :maxPrice', { maxPrice: params.maxPrice });
+      qb.andWhere('dv.price <= :maxPrice', { maxPrice: params.maxPrice });
     }
 
     // Sorting
     switch (params.sortBy) {
-      case 'price_asc': qb.orderBy('p.price', 'ASC', 'NULLS LAST'); break;
-      case 'price_desc': qb.orderBy('p.price', 'DESC', 'NULLS LAST'); break;
+      case 'price_asc': qb.orderBy('dv.price', 'ASC', 'NULLS LAST'); break;
+      case 'price_desc': qb.orderBy('dv.price', 'DESC', 'NULLS LAST'); break;
       case 'newest': qb.orderBy('p.created_at', 'DESC'); break;
       case 'rating':
       default: qb.orderBy('p.average_rating', 'DESC').addOrderBy('p.total_reviews', 'DESC'); break;
@@ -291,6 +448,230 @@ export class SearchService implements OnModuleInit {
     return {
       data,
       meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+    };
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // AUTOCOMPLETE / SUGGESTIONS
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Returns top suggestions using trigram similarity.
+   * GET /search/suggestions?q=tom → ["Tomato", "Tom Yum Paste"]
+   */
+  async getSuggestions(query: string, limit = 10): Promise<string[]> {
+    if (!query || query.trim().length < 2) return [];
+
+    const trimmed = query.trim().toLowerCase();
+
+    try {
+      // Try trigram similarity first (needs pg_trgm extension)
+      const results = await this.dataSource.query(
+        `SELECT DISTINCT name, similarity(LOWER(name), $1) AS sim
+         FROM products
+         WHERE status = 'ACTIVE'
+           AND similarity(LOWER(name), $1) > 0.1
+         ORDER BY sim DESC
+         LIMIT $2`,
+        [trimmed, limit],
+      );
+
+      if (results.length > 0) {
+        return results.map((r: any) => r.name);
+      }
+    } catch {
+      // pg_trgm not available, fall back to prefix match
+    }
+
+    // Fallback: prefix match with ILIKE
+    const results = await this.productRepo
+      .createQueryBuilder('p')
+      .select('DISTINCT p.name', 'name')
+      .where('p.status = :status', { status: 'ACTIVE' })
+      .andWhere('p.name ILIKE :prefix', { prefix: `${trimmed}%` })
+      .limit(limit)
+      .getRawMany();
+
+    return results.map((r: any) => r.name);
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // SEARCH ANALYTICS
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Get popular searches (top N queries by frequency)
+   */
+  async getPopularSearches(limit = 10, days = 30): Promise<any[]> {
+    const since = new Date();
+    since.setDate(since.getDate() - days);
+
+    return this.searchLogRepo
+      .createQueryBuilder('sl')
+      .select('sl.normalized_query', 'query')
+      .addSelect('COUNT(*)::int', 'count')
+      .addSelect('AVG(sl.result_count)::int', 'avg_results')
+      .where('sl.created_at >= :since', { since })
+      .andWhere('sl.result_count > 0')
+      .groupBy('sl.normalized_query')
+      .orderBy('count', 'DESC')
+      .limit(limit)
+      .getRawMany();
+  }
+
+  /**
+   * Get zero-result searches (queries that returned nothing)
+   */
+  async getZeroResultSearches(limit = 20, days = 30): Promise<any[]> {
+    const since = new Date();
+    since.setDate(since.getDate() - days);
+
+    return this.searchLogRepo
+      .createQueryBuilder('sl')
+      .select('sl.normalized_query', 'query')
+      .addSelect('COUNT(*)::int', 'count')
+      .where('sl.created_at >= :since', { since })
+      .andWhere('sl.result_count = 0')
+      .groupBy('sl.normalized_query')
+      .orderBy('count', 'DESC')
+      .limit(limit)
+      .getRawMany();
+  }
+
+  /**
+   * Track click on a search result
+   */
+  async trackClick(logId: number, productId: number): Promise<void> {
+    await this.searchLogRepo.update(logId, { clicked_product_id: productId });
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // PRIVATE HELPERS
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Converts user query to tsquery format.
+   * "fresh tomato" → "fresh:* & tomato:*"
+   * Prefix matching (:*) enables partial word matching.
+   */
+  private prepareSearchQuery(query: string): string {
+    return query
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((word) => {
+        // Escape special tsquery characters
+        const escaped = word.replace(/[!&|():*]/g, '');
+        return escaped ? `${escaped}:*` : '';
+      })
+      .filter(Boolean)
+      .join(' & ');
+  }
+
+  /**
+   * Build filter facets for the search results.
+   */
+  private async buildFacets(
+    query: string,
+    tsQuery: string,
+    options: SearchOptions,
+  ): Promise<any> {
+    try {
+      // Get available categories in results
+      const categories = await this.dataSource.query(
+        `SELECT DISTINCT c.id, c.name, COUNT(p.id)::int as count
+         FROM products p
+         JOIN categories c ON p.category_id = c.id
+         WHERE p.status = 'ACTIVE'
+           AND p.search_vector @@ to_tsquery('english', $1)
+         GROUP BY c.id, c.name
+         ORDER BY count DESC
+         LIMIT 20`,
+        [tsQuery],
+      );
+
+      // Get available brands
+      const brands = await this.dataSource.query(
+        `SELECT DISTINCT b.id, b.name, COUNT(p.id)::int as count
+         FROM products p
+         JOIN brands b ON p.brand_id = b.id
+         WHERE p.status = 'ACTIVE'
+           AND p.search_vector @@ to_tsquery('english', $1)
+         GROUP BY b.id, b.name
+         ORDER BY count DESC
+         LIMIT 20`,
+        [tsQuery],
+      );
+
+      // Get available tags
+      const tagResults = await this.dataSource.query(
+        `SELECT pt.tag, COUNT(DISTINCT pt.product_id)::int as count
+         FROM product_tags pt
+         JOIN products p ON pt.product_id = p.id
+         WHERE p.status = 'ACTIVE'
+           AND p.search_vector @@ to_tsquery('english', $1)
+         GROUP BY pt.tag
+         ORDER BY count DESC`,
+        [tsQuery],
+      );
+
+      // Get price range
+      const priceRange = await this.dataSource.query(
+        `SELECT MIN(dv.price)::numeric as min, MAX(dv.price)::numeric as max
+         FROM products p
+         JOIN product_variants dv ON p.default_variant_id = dv.id
+         WHERE p.status = 'ACTIVE'
+           AND p.search_vector @@ to_tsquery('english', $1)`,
+        [tsQuery],
+      );
+
+      return {
+        categories,
+        brands,
+        tags: tagResults,
+        priceRange: priceRange[0] || { min: 0, max: 0 },
+      };
+    } catch {
+      return { categories: [], brands: [], tags: [], priceRange: { min: 0, max: 0 } };
+    }
+  }
+
+  /**
+   * Log search query asynchronously (fire-and-forget)
+   */
+  private async logSearch(
+    query: string,
+    resultCount: number,
+    userId?: number,
+    filters?: any,
+    executionTime?: number,
+  ): Promise<void> {
+    try {
+      const log = new SearchLog();
+      log.query = query;
+      log.normalized_query = query.toLowerCase().trim();
+      log.result_count = resultCount;
+      log.user_id = userId || undefined;
+      log.filters = filters ? {
+        categoryId: filters.categoryId,
+        brandId: filters.brandId,
+        tags: filters.tags,
+        minPrice: filters.minPrice,
+        maxPrice: filters.maxPrice,
+      } : undefined;
+      log.execution_time_ms = executionTime || 0;
+      await this.searchLogRepo.save(log);
+    } catch (err) {
+      this.logger.warn(`Failed to log search: ${err.message}`);
+    }
+  }
+
+  private emptyResult(page: number, limit: number) {
+    return {
+      results: [],
+      pagination: { total: 0, page, limit, pages: 0 },
+      filters: { categories: [], brands: [], tags: [], priceRange: { min: 0, max: 0 } },
+      meta: { query: '', execution_time_ms: 0 },
     };
   }
 }
