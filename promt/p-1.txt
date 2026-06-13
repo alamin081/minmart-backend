@@ -1,0 +1,224 @@
+🎯 Objective
+
+Upgrade the current MinMart backend into a large-scale enterprise e-commerce architecture while keeping existing APIs stable. Improve scalability, data normalization, inventory accuracy, and future extensibility.
+
+🧠 CORE ARCHITECTURE CHANGE (IMPORTANT)
+❌ Current Problem
+Products are duplicated for different sizes
+No brand, supplier, or batch system
+Inventory is simple per product
+No enterprise-level catalog structure
+🏗️ NEW ENTERPRISE DATA MODEL (MANDATORY)
+1️⃣ CATEGORY (No change, keep as-is)
+Hierarchical tree (parent-child)
+Already correct
+2️⃣ PRODUCT (NOW BECOMES MASTER PRODUCT ONLY)
+🔴 Rule:
+
+Product should NOT contain size/weight variants anymore.
+
+🟢 Product = Base Identity only
+
+Example:
+
+Product:
+- name: Miniket Rice
+- brand_id: optional
+- category_id: Rice
+- description
+3️⃣ PRODUCT VARIANT (NEW CORE SYSTEM 🔥)
+🎯 Create new entity: product_variants
+
+Each product can have multiple variants:
+
+Example:
+
+Miniket Rice (Product)
+   ├── 1 KG
+   ├── 5 KG
+   └── 25 KG
+Variant fields:
+id
+product_id (FK)
+name (1 KG / 5 KG)
+sku (unique per variant)
+price
+discount_price
+weight
+barcode (optional future)
+4️⃣ INVENTORY (MOVE FROM PRODUCT → VARIANT LEVEL)
+🔴 Change:
+
+Inventory MUST be linked to product_variant_id (NOT product_id)
+
+Example:
+Variant: Miniket Rice 5 KG
+Inventory:
+- stock: 500
+- reserved_stock: 5
+- available = stock - reserved
+5️⃣ BRAND SYSTEM (NEW)
+Create table: brands
+
+Fields:
+
+id
+name (Pran, ACI, Fresh)
+logo
+Relationship:
+Product → brand_id
+6️⃣ SUPPLIER MANAGEMENT (NEW)
+
+Create:
+
+suppliers table
+
+Fields:
+
+id
+name
+contact
+address
+
+Used in procurement & purchase orders.
+
+7️⃣ PURCHASE ORDERS (NEW CORE MODULE)
+Create:
+purchase_orders
+purchase_order_items
+
+Flow:
+
+Supplier → Purchase Order → Inventory Update
+
+Example:
+
+Rice 1000 KG purchased
+Added to variant inventory
+8️⃣ BARCODE SYSTEM (NEW FIELD IN VARIANT)
+
+Add:
+
+barcode / QR / UPC field in product_variants
+
+Used for:
+
+scanning
+billing
+warehouse operations
+9️⃣ ATTRIBUTE SYSTEM (FUTURE FLEXIBILITY)
+
+Create:
+
+attributes
+attribute_values
+variant_attributes
+
+Example:
+
+Color
+Size
+Flavor
+Packaging
+10️⃣ BATCH & EXPIRY TRACKING (CRITICAL FOR GROCERIES)
+
+Create:
+
+inventory_batches
+
+Fields:
+
+batch_number
+variant_id
+expiry_date
+stock
+FIFO tracking
+11️⃣ WAREHOUSE SYSTEM (MULTI-LOCATION SUPPORT)
+
+Create:
+
+warehouses
+warehouse_stock
+
+Example:
+
+Dhaka Warehouse
+Sylhet Warehouse
+
+Each variant stock is warehouse-specific.
+
+12️⃣ AUDIT LOG SYSTEM (ENTERPRISE SECURITY)
+
+Create:
+
+audit_logs
+
+Track:
+
+price changes
+stock updates
+admin actions
+
+Example:
+
+Admin A changed:
+Stock: 500 → 800
+Price: 450 → 470
+13️⃣ SEARCH ENGINE UPGRADE
+
+Replace simple LIKE search with:
+
+Option A:
+
+PostgreSQL Full-Text Search
+
+Option B (future scale):
+
+ElasticSearch
+
+Enable:
+
+fast product search
+category filtering
+brand filtering
+variant search
+🔗 FINAL RELATIONSHIP MAP
+Category
+   ↓
+Product (Master)
+   ↓
+Product Variants (Size/Weight)
+   ↓
+Inventory (per variant)
+   ↓
+Batch (optional tracking)
+🔄 NEW BUSINESS FLOW
+1. Create Category
+2. Create Product
+3. Create Variants
+4. Assign Brand
+5. Add Supplier (optional)
+6. Create Purchase Order
+7. Add Inventory to Variant
+8. Publish Product
+9. Customer Orders Variant
+10. Reserve Stock
+11. Delivery
+12. Final Stock Deduction
+13. Audit Log Recorded
+🏆 RULES FOR AGENT
+DO NOT break existing APIs unless necessary
+Keep backward compatibility using product → variant mapping
+Ensure inventory ALWAYS works on variant level
+Maintain transactional safety (no negative stock)
+Optimize for scalability (100k+ products ready)
+Normalize database to reduce duplication
+Prepare system for multi-warehouse future
+⭐ FINAL GOAL
+
+Upgrade MinMart backend to:
+
+✔ Amazon-level catalog structure
+✔ Walmart-style inventory system
+✔ Zepto-style warehouse flow
+✔ Enterprise audit + procurement system
