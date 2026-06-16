@@ -80,6 +80,85 @@ export class Product {
   @Column({ type: 'text', nullable: true })
   keywords: string;
 
+  // ─── Product Highlights ────────────────────────────────
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  product_type: string;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  model_name: string;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  fragrance: string;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  item_form: string;
+
+  @Column({ type: 'text', nullable: true })
+  key_features: string;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  packaging_type: string;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  material_type_free: string;
+
+  @Column({ type: 'text', nullable: true })
+  ingredients: string;
+
+  @Column({ type: 'text', nullable: true })
+  usage_instruction: string;
+
+  @Column({ type: 'boolean', default: false, nullable: true })
+  is_hypoallergenic: boolean;
+
+  // ─── Specifications ────────────────────────────────────
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  country_of_origin: string;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  shelf_life: string;
+
+  // ─── Manufacturer ──────────────────────────────────────
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  manufacturer_name: string;
+
+  @Column({ type: 'text', nullable: true })
+  manufacturer_address: string;
+
+  // ─── Seller & Legal ────────────────────────────────────
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  seller_name: string;
+
+  @Column({ type: 'text', nullable: true })
+  seller_address: string;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  seller_license_no: string;
+
+  @Column({ type: 'text', nullable: true })
+  disclaimer: string;
+
+  @Column({ type: 'text', nullable: true })
+  customer_care_details: string;
+
+  // ─── Bangladesh Compliance ─────────────────────────────
+
+  @Column({ type: 'boolean', default: false, nullable: true })
+  bsti_approved: boolean;
+
+  @Column({ type: 'boolean', default: false, nullable: true })
+  halal_certified: boolean;
+
+  @Column({ type: 'boolean', default: false, nullable: true })
+  vat_applicable: boolean;
+
+  @Column({ type: 'boolean', default: false, nullable: true })
+  made_in_bangladesh: boolean;
+
   /**
    * Full-text search vector. Managed by PostgreSQL trigger —
    * auto-updated on INSERT/UPDATE. Never select/set from app code.

@@ -70,6 +70,34 @@ export class ProductsService {
         meta_title: dto.meta_title,
         meta_description: dto.meta_description,
         keywords: dto.keywords,
+        // Highlights
+        product_type: dto.product_type,
+        model_name: dto.model_name,
+        fragrance: dto.fragrance,
+        item_form: dto.item_form,
+        key_features: dto.key_features,
+        packaging_type: dto.packaging_type,
+        material_type_free: dto.material_type_free,
+        ingredients: dto.ingredients,
+        usage_instruction: dto.usage_instruction,
+        is_hypoallergenic: dto.is_hypoallergenic,
+        // Specifications
+        country_of_origin: dto.country_of_origin,
+        shelf_life: dto.shelf_life,
+        // Manufacturer
+        manufacturer_name: dto.manufacturer_name,
+        manufacturer_address: dto.manufacturer_address,
+        // Seller & Legal
+        seller_name: dto.seller_name,
+        seller_address: dto.seller_address,
+        seller_license_no: dto.seller_license_no,
+        disclaimer: dto.disclaimer,
+        customer_care_details: dto.customer_care_details,
+        // Bangladesh Compliance
+        bsti_approved: dto.bsti_approved,
+        halal_certified: dto.halal_certified,
+        vat_applicable: dto.vat_applicable,
+        made_in_bangladesh: dto.made_in_bangladesh,
       };
       const product = queryRunner.manager.create(Product, productData);
       const savedProduct = await queryRunner.manager.save(Product, product);
@@ -291,6 +319,34 @@ export class ProductsService {
     if (dto.meta_description !== undefined) updateFields.meta_description = dto.meta_description;
     if (dto.keywords !== undefined) updateFields.keywords = dto.keywords;
     if (dto.tax_id !== undefined) updateFields.tax_id = dto.tax_id;
+    // Highlights
+    if (dto.product_type !== undefined) updateFields.product_type = dto.product_type;
+    if (dto.model_name !== undefined) updateFields.model_name = dto.model_name;
+    if (dto.fragrance !== undefined) updateFields.fragrance = dto.fragrance;
+    if (dto.item_form !== undefined) updateFields.item_form = dto.item_form;
+    if (dto.key_features !== undefined) updateFields.key_features = dto.key_features;
+    if (dto.packaging_type !== undefined) updateFields.packaging_type = dto.packaging_type;
+    if (dto.material_type_free !== undefined) updateFields.material_type_free = dto.material_type_free;
+    if (dto.ingredients !== undefined) updateFields.ingredients = dto.ingredients;
+    if (dto.usage_instruction !== undefined) updateFields.usage_instruction = dto.usage_instruction;
+    if (dto.is_hypoallergenic !== undefined) updateFields.is_hypoallergenic = dto.is_hypoallergenic;
+    // Specifications
+    if (dto.country_of_origin !== undefined) updateFields.country_of_origin = dto.country_of_origin;
+    if (dto.shelf_life !== undefined) updateFields.shelf_life = dto.shelf_life;
+    // Manufacturer
+    if (dto.manufacturer_name !== undefined) updateFields.manufacturer_name = dto.manufacturer_name;
+    if (dto.manufacturer_address !== undefined) updateFields.manufacturer_address = dto.manufacturer_address;
+    // Seller & Legal
+    if (dto.seller_name !== undefined) updateFields.seller_name = dto.seller_name;
+    if (dto.seller_address !== undefined) updateFields.seller_address = dto.seller_address;
+    if (dto.seller_license_no !== undefined) updateFields.seller_license_no = dto.seller_license_no;
+    if (dto.disclaimer !== undefined) updateFields.disclaimer = dto.disclaimer;
+    if (dto.customer_care_details !== undefined) updateFields.customer_care_details = dto.customer_care_details;
+    // Bangladesh Compliance
+    if (dto.bsti_approved !== undefined) updateFields.bsti_approved = dto.bsti_approved;
+    if (dto.halal_certified !== undefined) updateFields.halal_certified = dto.halal_certified;
+    if (dto.vat_applicable !== undefined) updateFields.vat_applicable = dto.vat_applicable;
+    if (dto.made_in_bangladesh !== undefined) updateFields.made_in_bangladesh = dto.made_in_bangladesh;
 
     if (dto.category_id) {
       (updateFields as any).category = { id: dto.category_id };
@@ -710,6 +766,34 @@ export class ProductsService {
       meta_title: product.meta_title,
       meta_description: product.meta_description,
       keywords: product.keywords,
+      // Highlights
+      product_type: product.product_type,
+      model_name: product.model_name,
+      fragrance: product.fragrance,
+      item_form: product.item_form,
+      key_features: product.key_features,
+      packaging_type: product.packaging_type,
+      material_type_free: product.material_type_free,
+      ingredients: product.ingredients,
+      usage_instruction: product.usage_instruction,
+      is_hypoallergenic: product.is_hypoallergenic,
+      // Specifications
+      country_of_origin: product.country_of_origin,
+      shelf_life: product.shelf_life,
+      // Manufacturer
+      manufacturer_name: product.manufacturer_name,
+      manufacturer_address: product.manufacturer_address,
+      // Seller & Legal
+      seller_name: product.seller_name,
+      seller_address: product.seller_address,
+      seller_license_no: product.seller_license_no,
+      disclaimer: product.disclaimer,
+      customer_care_details: product.customer_care_details,
+      // Bangladesh Compliance
+      bsti_approved: product.bsti_approved,
+      halal_certified: product.halal_certified,
+      vat_applicable: product.vat_applicable,
+      made_in_bangladesh: product.made_in_bangladesh,
       created_at: product.created_at,
       updated_at: product.updated_at,
       category: product.category,

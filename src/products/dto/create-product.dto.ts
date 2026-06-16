@@ -121,7 +121,120 @@ export class CreateProductDto {
   @IsString()
   keywords?: string;
 
-  // ─── Multi-variant mode ────────────────────────────────────────
+  // ─── Product Highlights ─────────────────────────────────
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  product_type?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  model_name?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  fragrance?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  item_form?: string;
+
+  @IsOptional()
+  @IsString()
+  key_features?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  packaging_type?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  material_type_free?: string;
+
+  @IsOptional()
+  @IsString()
+  ingredients?: string;
+
+  @IsOptional()
+  @IsString()
+  usage_instruction?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  is_hypoallergenic?: boolean;
+
+  // ─── Specifications ─────────────────────────────────────
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  country_of_origin?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  shelf_life?: string;
+
+  // ─── Manufacturer ───────────────────────────────────────
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  manufacturer_name?: string;
+
+  @IsOptional()
+  @IsString()
+  manufacturer_address?: string;
+
+  // ─── Seller & Legal ─────────────────────────────────────
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  seller_name?: string;
+
+  @IsOptional()
+  @IsString()
+  seller_address?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  seller_license_no?: string;
+
+  @IsOptional()
+  @IsString()
+  disclaimer?: string;
+
+  @IsOptional()
+  @IsString()
+  customer_care_details?: string;
+
+  // ─── Bangladesh Compliance ──────────────────────────────
+
+  @IsOptional()
+  @IsBoolean()
+  bsti_approved?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  halal_certified?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  vat_applicable?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  made_in_bangladesh?: boolean;
+
+  // ─── Multi-variant mode ────────────────────────────────
 
   @IsOptional()
   @IsArray()
