@@ -10,6 +10,7 @@ import { Category } from './entities/category.entity';
 import { Product } from '../products/entities/product.entity';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
+import { CategoryProductsQueryDto } from './dto/category-products-query.dto';
 
 @Injectable()
 export class CategoriesService {
@@ -120,16 +121,27 @@ export class CategoriesService {
 
   /**
    * Get full category tree (roots with nested children).
-   * Loads all levels dynamically using recursive relation loading.
+   * Uses QueryBuilder to explicitly select parent_id FK column.
+   * Optionally includes product counts per category.
    */
-  async getTree(): Promise<any[]> {
-    // Load all categories in one query, then build tree in memory
-    const all = await this.categoryRepository.find({
-      where: { is_active: true },
-      order: { sort_order: 'ASC', name: 'ASC' },
-    });
+  async getTree(includeProductCount?: boolean): Promise<any[]> {
+    // Use QueryBuilder to ensure parent_id FK is available on each entity
+    const all = await this.categoryRepository
+      .createQueryBuilder('cat')
+      .where('cat.is_active = :active', { active: true })
+      .orderBy('cat.sort_order', 'ASC')
+      .addOrderBy('cat.name', 'ASC')
+      .getMany();
 
-    return this.buildTree(all);
+    // QueryBuilder getMany() exposes FK columns (parent_id) on the raw entity
+    const tree = this.buildTree(all);
+
+    if (includeProductCount) {
+      const countMap = await this.getProductCountMap();
+      this.applyProductCounts(tree, countMap);
+    }
+
+    return tree;
   }
 
   /**
@@ -197,7 +209,7 @@ export class CategoriesService {
   }
 
   /**
-   * Get products by category with pagination
+   * Get products by category with pagination (existing endpoint — preserved for backward compat)
    */
   async getProductsByCategory(
     categoryId: number,
@@ -256,7 +268,7 @@ export class CategoriesService {
 
   /**
    * Get breadcrumb chain for a category (from root to this category).
-   * Uses the materialized path to efficiently load the chain.
+   * Uses the materialized path to efficiently load the chain in a SINGLE query.
    */
   async getBreadcrumbs(identifier: number | string): Promise<Category[]> {
     let category: Category | null;
@@ -275,20 +287,16 @@ export class CategoriesService {
       return [category];
     }
 
-    // Use materialized path to load all ancestors efficiently
+    // Build all ancestor paths from the materialized path
     const slugs = category.path.split('/');
-    const breadcrumbs: Category[] = [];
+    const ancestorPaths = slugs.map((_, i) => slugs.slice(0, i + 1).join('/'));
 
-    // Build each ancestor path and query
-    for (let i = 0; i < slugs.length; i++) {
-      const ancestorPath = slugs.slice(0, i + 1).join('/');
-      const ancestor = await this.categoryRepository.findOne({
-        where: { path: ancestorPath },
-      });
-      if (ancestor) {
-        breadcrumbs.push(ancestor);
-      }
-    }
+    // Single query to load ALL ancestors at once (instead of N separate queries)
+    const breadcrumbs = await this.categoryRepository
+      .createQueryBuilder('c')
+      .where('c.path IN (:...paths)', { paths: ancestorPaths })
+      .orderBy('c.level', 'ASC')
+      .getMany();
 
     return breadcrumbs;
   }
@@ -325,15 +333,235 @@ export class CategoriesService {
   }
 
   /**
-   * Get categories to show in navigation menu
+   * Get categories to show in navigation menu (as tree).
+   * Uses QueryBuilder to ensure parent_id is available for tree building.
    */
   async getMenuCategories(): Promise<any[]> {
-    const all = await this.categoryRepository.find({
-      where: { show_in_menu: true, is_active: true },
-      order: { sort_order: 'ASC', name: 'ASC' },
-    });
+    const all = await this.categoryRepository
+      .createQueryBuilder('cat')
+      .where('cat.show_in_menu = :show', { show: true })
+      .andWhere('cat.is_active = :active', { active: true })
+      .orderBy('cat.sort_order', 'ASC')
+      .addOrderBy('cat.name', 'ASC')
+      .getMany();
 
     return this.buildTree(all);
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // NEW: DESCENDANT PRODUCTS (Materialized Path)
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Find a category by numeric ID or slug string.
+   * Used by new endpoints that accept :idOrSlug parameter.
+   */
+  async findByIdOrSlug(idOrSlug: string): Promise<Category> {
+    const isNumeric = /^\d+$/.test(idOrSlug);
+
+    let category: Category | null;
+    if (isNumeric) {
+      category = await this.categoryRepository.findOne({
+        where: { id: Number(idOrSlug) },
+      });
+    } else {
+      // Try slug first, then path
+      category = await this.categoryRepository.findOne({
+        where: { slug: idOrSlug },
+      });
+      if (!category && idOrSlug.includes('/')) {
+        category = await this.categoryRepository.findOne({
+          where: { path: idOrSlug },
+        });
+      }
+    }
+
+    if (!category) {
+      throw new NotFoundException(`Category "${idOrSlug}" not found`);
+    }
+
+    return category;
+  }
+
+  /**
+   * GET /categories/:idOrSlug/products
+   *
+   * Returns paginated products from a category AND all its descendants.
+   * Uses materialized path for efficient descendant lookup (no recursive CTE).
+   *
+   * If subCategoryId is provided, narrows the scope to that subcategory's subtree.
+   */
+  async getProductsByIdOrSlug(
+    idOrSlug: string,
+    query: CategoryProductsQueryDto,
+  ) {
+    const {
+      page = 1,
+      limit = 20,
+      sortBy = 'created_at',
+      sortOrder = 'DESC',
+      minPrice,
+      maxPrice,
+      inStock,
+      subCategoryId,
+    } = query;
+
+    // STEP A — Find the target category
+    let targetCategory = await this.findByIdOrSlug(idOrSlug);
+
+    // If subCategoryId is provided, use that subcategory instead
+    if (subCategoryId) {
+      const subCat = await this.categoryRepository.findOne({
+        where: { id: subCategoryId },
+      });
+      if (!subCat) {
+        throw new NotFoundException(`Subcategory with ID ${subCategoryId} not found`);
+      }
+      targetCategory = subCat;
+    }
+
+    // STEP B — Get all descendant category IDs using materialized path
+    const targetPath = targetCategory.path || targetCategory.slug;
+    const descendantCategories: { id: number }[] = await this.categoryRepository
+      .createQueryBuilder('cat')
+      .select('cat.id', 'id')
+      .where('cat.path = :targetPath', { targetPath })
+      .orWhere('cat.path LIKE :descendantPath', { descendantPath: `${targetPath}/%` })
+      .getRawMany();
+
+    const categoryIds = descendantCategories.map((c) => Number(c.id));
+
+    if (categoryIds.length === 0) {
+      return {
+        data: [],
+        meta: { total: 0, page, limit, totalPages: 0 },
+      };
+    }
+
+    // STEP C — Build products query
+    const productQuery = this.productRepository
+      .createQueryBuilder('product')
+      .leftJoinAndSelect('product.category', 'category')
+      .leftJoinAndSelect('product.images', 'images')
+      .leftJoinAndSelect('product.defaultVariant', 'dv')
+      .leftJoinAndSelect('product.variants', 'variants')
+      .where('product.category_id IN (:...categoryIds)', { categoryIds })
+      .andWhere('product.status = :status', { status: 'ACTIVE' })
+      .andWhere('product.deleted_at IS NULL');
+
+    // Optional: price range filter (via defaultVariant price)
+    if (minPrice !== undefined) {
+      productQuery.andWhere('dv.price >= :minPrice', { minPrice });
+    }
+    if (maxPrice !== undefined) {
+      productQuery.andWhere('dv.price <= :maxPrice', { maxPrice });
+    }
+
+    // Optional: inStock filter (check warehouse_stock)
+    if (inStock === true) {
+      productQuery.andWhere((qb) => {
+        const subQuery = qb
+          .subQuery()
+          .select('ws.product_id')
+          .from('warehouse_stock', 'ws')
+          .where('ws.product_id = product.id')
+          .andWhere('(ws.stock - ws.reserved_stock) > 0')
+          .getQuery();
+        return `EXISTS ${subQuery}`;
+      });
+    }
+
+    // Sorting
+    if (sortBy === 'price') {
+      productQuery.orderBy('dv.price', sortOrder);
+    } else if (sortBy === 'name') {
+      productQuery.orderBy('product.name', sortOrder);
+    } else {
+      productQuery.orderBy('product.created_at', sortOrder);
+    }
+
+    // Pagination
+    productQuery.skip((page - 1) * limit).take(limit);
+
+    // STEP D — Execute and return paginated response
+    const [data, total] = await productQuery.getManyAndCount();
+
+    return {
+      data,
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // NEW: CATEGORY PAGE BOOTSTRAP (Combined Endpoint)
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * GET /categories/:idOrSlug/page-data
+   *
+   * Returns everything the frontend category page needs in a single call:
+   * - category info
+   * - breadcrumb chain
+   * - subcategory tree (direct children with product counts)
+   * - first page of products
+   */
+  async getCategoryPageData(idOrSlug: string) {
+    // Find the target category
+    const category = await this.findByIdOrSlug(idOrSlug);
+
+    // Run breadcrumb, subcategory tree, and products queries in parallel
+    const [breadcrumb, products] = await Promise.all([
+      this.getBreadcrumbs(category.id),
+      this.getProductsByIdOrSlug(String(category.id), {
+        page: 1,
+        limit: 20,
+        sortBy: 'created_at',
+        sortOrder: 'DESC',
+      }),
+    ]);
+
+    // Build subcategory tree for this category's children
+    const subcategoryTree = await this.getSubcategoryTree(category);
+
+    return {
+      category,
+      breadcrumb,
+      subcategoryTree,
+      products,
+    };
+  }
+
+  /**
+   * Build a subcategory tree for a given parent category.
+   * Returns direct children (and their nested children) with product counts.
+   */
+  private async getSubcategoryTree(parent: Category): Promise<any[]> {
+    const targetPath = parent.path || parent.slug;
+
+    // Get all descendants under this category
+    const descendants = await this.categoryRepository
+      .createQueryBuilder('cat')
+      .where('cat.path LIKE :pattern', { pattern: `${targetPath}/%` })
+      .andWhere('cat.is_active = :active', { active: true })
+      .orderBy('cat.sort_order', 'ASC')
+      .addOrderBy('cat.name', 'ASC')
+      .getMany();
+
+    if (descendants.length === 0) return [];
+
+    // Build tree from these descendants (they'll be relative to the parent)
+    const tree = this.buildTree(descendants, parent.id);
+
+    // Apply product counts
+    const countMap = await this.getProductCountMap();
+    this.applyProductCounts(tree, countMap);
+
+    return tree;
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -515,14 +743,22 @@ export class CategoriesService {
   /**
    * Builds a tree structure from a flat list of categories.
    * Used by getTree() and getMenuCategories().
+   *
+   * FIX: Uses QueryBuilder results where parent_id is exposed as a raw property.
+   * Applies Number() conversion on both id and parent_id for type-safe comparison.
+   * Handles orphan categories (parent_id exists but parent not in set) gracefully.
+   *
+   * @param categories - Flat list of categories (from QueryBuilder with parent_id)
+   * @param rootParentId - If provided, treats this as the "virtual root" parent.
+   *                       Children of this ID become the top-level roots.
    */
-  private buildTree(categories: Category[]): any[] {
+  buildTree(categories: Category[], rootParentId?: number): any[] {
     const map = new Map<number, any>();
     const roots: any[] = [];
 
-    // First pass: create map entries
+    // First pass: create map entries with Number() keys for consistency
     for (const cat of categories) {
-      map.set(cat.id, {
+      map.set(Number(cat.id), {
         ...cat,
         children: [],
       });
@@ -530,17 +766,106 @@ export class CategoriesService {
 
     // Second pass: build parent-child relationships
     for (const cat of categories) {
-      const node = map.get(cat.id);
-      const parentId = (cat as any).parent_id || cat.parent?.id;
+      const node = map.get(Number(cat.id));
 
-      if (parentId && map.has(parentId)) {
-        map.get(parentId).children.push(node);
-      } else if (!parentId) {
-        roots.push(node);
+      // Resolve parent_id: try raw FK property first, then loaded relation
+      const parentId = (cat as any).parent_id ?? (cat as any).parentId ?? cat.parent?.id ?? null;
+
+      if (parentId != null) {
+        const numParentId = Number(parentId);
+
+        // If rootParentId is specified, categories whose parent is rootParentId are roots
+        if (rootParentId !== undefined && numParentId === Number(rootParentId)) {
+          roots.push(node);
+        } else if (map.has(numParentId)) {
+          // Normal case: attach to parent in the map
+          map.get(numParentId)!.children.push(node);
+        } else {
+          // Orphan: parent not in the set → push to root (don't crash)
+          roots.push(node);
+        }
+      } else {
+        // No parent → this is a root category
+        if (rootParentId === undefined) {
+          roots.push(node);
+        }
       }
     }
 
+    // Sort children at each level by sort_order, then name
+    this.sortTreeNodes(roots);
+
     return roots;
+  }
+
+  /**
+   * Recursively sorts tree nodes by sort_order, then name.
+   */
+  private sortTreeNodes(nodes: any[]): void {
+    nodes.sort((a, b) => {
+      const orderDiff = (a.sort_order || 0) - (b.sort_order || 0);
+      if (orderDiff !== 0) return orderDiff;
+      return (a.name || '').localeCompare(b.name || '');
+    });
+    for (const node of nodes) {
+      if (node.children && node.children.length > 0) {
+        this.sortTreeNodes(node.children);
+      }
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // PRODUCT COUNT HELPERS
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Returns a map of categoryId → direct product count.
+   * Single aggregation query — no N+1 problem.
+   */
+  private async getProductCountMap(): Promise<Map<number, number>> {
+    const rows: { category_id: number; count: string }[] = await this.productRepository
+      .createQueryBuilder('product')
+      .select('product.category_id', 'category_id')
+      .addSelect('COUNT(*)', 'count')
+      .where('product.status = :status', { status: 'ACTIVE' })
+      .andWhere('product.deleted_at IS NULL')
+      .groupBy('product.category_id')
+      .getRawMany();
+
+    const map = new Map<number, number>();
+    for (const row of rows) {
+      if (row.category_id != null) {
+        map.set(Number(row.category_id), Number(row.count));
+      }
+    }
+    return map;
+  }
+
+  /**
+   * Post-order traversal: applies product counts to each node in the tree.
+   * Each node's productCount = its own direct count + sum of all children's productCount.
+   */
+  applyProductCounts(
+    nodes: any[],
+    countMap: Map<number, number>,
+  ): void {
+    for (const node of nodes) {
+      // Recurse into children first (post-order)
+      if (node.children && node.children.length > 0) {
+        this.applyProductCounts(node.children, countMap);
+      }
+
+      // Own direct count
+      const directCount = countMap.get(Number(node.id)) || 0;
+
+      // Sum of children's productCount
+      const childrenCount = (node.children || []).reduce(
+        (sum: number, child: any) => sum + (child.productCount || 0),
+        0,
+      );
+
+      node.productCount = directCount + childrenCount;
+    }
   }
 
   private generateSlug(name: string): string {
