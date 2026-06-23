@@ -568,6 +568,571 @@ export class InventoryService {
   }
 
   // ═══════════════════════════════════════════════════════════════
+  // ADMIN DASHBOARD — Paginated global queries
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * Paginated stock overview across all variants and warehouses.
+   * Supports search (product name / SKU), filter by status/warehouse/category, sorting.
+   */
+  async getStockOverview(filters: {
+    page?: number;
+    limit?: number;
+    search?: string;
+    status?: string;
+    warehouseId?: number;
+    categoryId?: number;
+    sortBy?: string;
+    sortOrder?: 'ASC' | 'DESC';
+  }): Promise<{ data: any[]; meta: { total: number; page: number; limit: number; pages: number } }> {
+    const page = Math.max(filters.page || 1, 1);
+    const limit = Math.min(Math.max(filters.limit || 25, 1), 100);
+    const offset = (page - 1) * limit;
+
+    const qb = this.stockRepo
+      .createQueryBuilder('ws')
+      .leftJoinAndSelect('ws.variant', 'variant')
+      .leftJoin('variant.product', 'product')
+      .addSelect(['product.id', 'product.name', 'product.slug'])
+      .leftJoin('product.images', 'img', 'img.sort_order = 0')
+      .addSelect(['img.id', 'img.image_url'])
+      .leftJoinAndSelect('ws.warehouse', 'warehouse')
+      .leftJoin('product.category', 'category')
+      .addSelect(['category.id', 'category.name']);
+
+    // Search by product name or variant SKU
+    if (filters.search) {
+      qb.andWhere(
+        '(LOWER(product.name) LIKE :search OR LOWER(variant.sku) LIKE :search OR LOWER(variant.name) LIKE :search)',
+        { search: `%${filters.search.toLowerCase()}%` },
+      );
+    }
+
+    // Filter by stock status
+    if (filters.status) {
+      qb.andWhere('ws.status = :status', { status: filters.status });
+    }
+
+    // Filter by warehouse
+    if (filters.warehouseId) {
+      qb.andWhere('ws.warehouse_id = :wid', { wid: filters.warehouseId });
+    }
+
+    // Filter by category
+    if (filters.categoryId) {
+      qb.andWhere('product.category_id = :cid', { cid: filters.categoryId });
+    }
+
+    // Sorting
+    const sortField = filters.sortBy || 'updated_at';
+    const sortOrder = filters.sortOrder || 'DESC';
+    const sortMap: Record<string, string> = {
+      stock: 'ws.stock',
+      reserved_stock: 'ws.reserved_stock',
+      status: 'ws.status',
+      updated_at: 'ws.updated_at',
+      created_at: 'ws.created_at',
+      product_name: 'product.name',
+      sku: 'variant.sku',
+    };
+    qb.orderBy(sortMap[sortField] || 'ws.updated_at', sortOrder);
+
+    const [rows, total] = await qb.skip(offset).take(limit).getManyAndCount();
+
+    // Transform to match frontend StockItem shape
+    const data = rows.map((ws) => {
+      const variant = ws.variant || ({} as any);
+      const product = variant.product || ({} as any);
+      const primaryImage = product.images?.[0];
+      return {
+        id: ws.id,
+        variant_id: variant.id,
+        warehouse_id: ws.warehouse?.id,
+        product_id: product.id,
+        stock: ws.stock,
+        reserved_stock: ws.reserved_stock,
+        low_stock_threshold: ws.low_stock_threshold,
+        status: ws.status,
+        version: ws.version,
+        created_at: ws.created_at,
+        updated_at: ws.updated_at,
+        lastMovementAt: null,
+        variant: {
+          id: variant.id,
+          name: variant.name,
+          quantity: variant.quantity,
+          unit: variant.unit,
+          unit_display: variant.name || `${variant.quantity || ''} ${(variant.unit || '').toUpperCase()}`.trim(),
+          sku: variant.sku,
+          price: variant.price,
+          product: {
+            id: product.id,
+            name: product.name,
+            primaryImageUrl: primaryImage?.image_url || (primaryImage?.id ? `/api/v1/product-images/${primaryImage.id}/raw` : null),
+          },
+        },
+      };
+    });
+
+    return { data, meta: { total, page, limit, pages: Math.ceil(total / limit) } };
+  }
+
+  /**
+   * Aggregate stock summary stats for dashboard cards.
+   */
+  async getStockSummaryStats(): Promise<any> {
+    const counts = await this.stockRepo
+      .createQueryBuilder('ws')
+      .select('ws.status', 'status')
+      .addSelect('COUNT(*)', 'count')
+      .groupBy('ws.status')
+      .getRawMany();
+
+    const statusMap: Record<string, number> = {};
+    let totalSkus = 0;
+    for (const row of counts) {
+      statusMap[row.status] = parseInt(row.count, 10);
+      totalSkus += parseInt(row.count, 10);
+    }
+
+    // Total stock value = SUM(stock * variant.price)
+    const valueResult = await this.stockRepo
+      .createQueryBuilder('ws')
+      .leftJoin('ws.variant', 'variant')
+      .select('COALESCE(SUM(ws.stock * variant.price), 0)', 'totalValue')
+      .getRawOne();
+
+    const inStockCount = statusMap['IN_STOCK'] || 0;
+
+    return {
+      totalSkus,
+      inStockCount,
+      lowStockCount: statusMap['LOW_STOCK'] || 0,
+      outOfStockCount: statusMap['OUT_OF_STOCK'] || 0,
+      totalStockValue: parseFloat(valueResult?.totalValue || '0'),
+      percentInStock: totalSkus > 0 ? Math.round((inStockCount / totalSkus) * 100) : 0,
+    };
+  }
+
+  /**
+   * Get items with LOW_STOCK or OUT_OF_STOCK status.
+   */
+  async getLowStockItems(limit = 5): Promise<any[]> {
+    const rows = await this.stockRepo
+      .createQueryBuilder('ws')
+      .leftJoinAndSelect('ws.variant', 'variant')
+      .leftJoin('variant.product', 'product')
+      .addSelect(['product.id', 'product.name', 'product.slug'])
+      .leftJoin('product.images', 'img', 'img.sort_order = 0')
+      .addSelect(['img.id', 'img.image_url'])
+      .leftJoinAndSelect('ws.warehouse', 'warehouse')
+      .where('ws.status IN (:...statuses)', { statuses: ['LOW_STOCK', 'OUT_OF_STOCK'] })
+      .orderBy('(ws.stock - ws.reserved_stock)', 'ASC')
+      .take(limit)
+      .getMany();
+
+    return rows.map((ws) => {
+      const variant = ws.variant || ({} as any);
+      const product = variant.product || ({} as any);
+      const primaryImage = product.images?.[0];
+      return {
+        id: ws.id,
+        variant_id: variant.id,
+        warehouse_id: ws.warehouse?.id,
+        product_id: product.id,
+        stock: ws.stock,
+        reserved_stock: ws.reserved_stock,
+        low_stock_threshold: ws.low_stock_threshold,
+        status: ws.status,
+        version: ws.version,
+        created_at: ws.created_at,
+        updated_at: ws.updated_at,
+        lastMovementAt: null,
+        variant: {
+          id: variant.id,
+          name: variant.name,
+          quantity: variant.quantity,
+          unit: variant.unit,
+          unit_display: variant.name || `${variant.quantity || ''} ${(variant.unit || '').toUpperCase()}`.trim(),
+          sku: variant.sku,
+          price: variant.price,
+          product: {
+            id: product.id,
+            name: product.name,
+            primaryImageUrl: primaryImage?.image_url || (primaryImage?.id ? `/api/v1/product-images/${primaryImage.id}/raw` : null),
+          },
+        },
+      };
+    });
+  }
+
+  /**
+   * Adjust stock — set, add, or remove with movement logging.
+   */
+  async adjustStock(
+    dto: { variant_id: number; warehouse_id: number; adjustment_type: string; quantity: number; reason: string; notes?: string },
+    userId?: number,
+  ): Promise<{ movement: any; updatedStock: any }> {
+    const queryRunner = this.dataSource.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    try {
+      let stock = await queryRunner.manager
+        .createQueryBuilder(WarehouseStock, 'ws')
+        .setLock('pessimistic_write')
+        .leftJoinAndSelect('ws.variant', 'variant')
+        .leftJoin('variant.product', 'product')
+        .addSelect(['product.id', 'product.name'])
+        .where('ws.variant_id = :vid AND ws.warehouse_id = :wid', {
+          vid: dto.variant_id,
+          wid: dto.warehouse_id,
+        })
+        .getOne();
+
+      if (!stock) {
+        throw new NotFoundException(`Stock not found for variant ${dto.variant_id} in warehouse ${dto.warehouse_id}`);
+      }
+
+      const stockBefore = stock.stock;
+      const reservedBefore = stock.reserved_stock;
+
+      switch (dto.adjustment_type) {
+        case 'set':
+          if (dto.quantity < 0) throw new BadRequestException('Cannot set stock to negative value');
+          stock.stock = dto.quantity;
+          break;
+        case 'add':
+          stock.stock += dto.quantity;
+          break;
+        case 'remove':
+          if (stock.stock - dto.quantity < 0) throw new BadRequestException('Adjustment would result in negative stock');
+          stock.stock -= dto.quantity;
+          break;
+        default:
+          throw new BadRequestException(`Invalid adjustment_type: ${dto.adjustment_type}`);
+      }
+
+      stock.status = this.computeStatus(stock.stock, stock.reserved_stock, stock.low_stock_threshold);
+      await queryRunner.manager.save(WarehouseStock, stock);
+
+      // Audit log
+      const movementData = {
+        variant_id: dto.variant_id,
+        warehouse_id: dto.warehouse_id,
+        type: 'ADJUSTMENT',
+        quantity: Math.abs(stock.stock - stockBefore),
+        stock_before: stockBefore,
+        stock_after: stock.stock,
+        reserved_before: reservedBefore,
+        reserved_after: stock.reserved_stock,
+        reference_type: 'manual',
+        notes: `[${dto.reason}] ${dto.notes || ''}`.trim(),
+        user_id: userId,
+      };
+      await this.logMovement(queryRunner, movementData);
+
+      await queryRunner.commitTransaction();
+
+      // Re-fetch for response (with full relations)
+      const updatedStock = await this.stockRepo.findOne({
+        where: { id: stock.id },
+        relations: ['variant', 'variant.product', 'warehouse'],
+      });
+
+      const variant = updatedStock?.variant || ({} as any);
+      const product = variant?.product || ({} as any);
+
+      const movement = {
+        type: 'ADJUSTMENT',
+        quantity: Math.abs(stock.stock - stockBefore),
+        stock_before: stockBefore,
+        stock_after: stock.stock,
+      };
+
+      const formattedStock = {
+        ...updatedStock,
+        variant: {
+          id: variant.id,
+          name: variant.name,
+          quantity: variant.quantity,
+          unit: variant.unit,
+          unit_display: variant.name || `${variant.quantity || ''} ${(variant.unit || '').toUpperCase()}`.trim(),
+          sku: variant.sku,
+          price: variant.price,
+          product: { id: product.id, name: product.name, primaryImageUrl: null },
+        },
+      };
+
+      return { movement, updatedStock: formattedStock };
+    } catch (error) {
+      await queryRunner.rollbackTransaction();
+      throw error;
+    } finally {
+      await queryRunner.release();
+    }
+  }
+
+  /**
+   * Update low_stock_threshold for a warehouse_stock row.
+   */
+  async updateStockThreshold(stockId: number, threshold: number): Promise<WarehouseStock> {
+    const stock = await this.stockRepo.findOne({ where: { id: stockId }, relations: ['variant', 'variant.product', 'warehouse'] });
+    if (!stock) throw new NotFoundException('Stock entry not found');
+
+    stock.low_stock_threshold = threshold;
+    stock.status = this.computeStatus(stock.stock, stock.reserved_stock, threshold);
+
+    return this.stockRepo.save(stock);
+  }
+
+  /**
+   * Paginated global stock movements — full audit trail.
+   */
+  async getAllMovements(filters: {
+    page?: number;
+    limit?: number;
+    type?: string;
+    search?: string;
+    referenceType?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    warehouseId?: number;
+  }): Promise<{ data: any[]; meta: { total: number; page: number; limit: number; pages: number } }> {
+    const page = Math.max(filters.page || 1, 1);
+    const limit = Math.min(Math.max(filters.limit || 25, 1), 100);
+    const offset = (page - 1) * limit;
+
+    const qb = this.movementRepo
+      .createQueryBuilder('m')
+      .leftJoinAndSelect('m.variant', 'variant')
+      .leftJoin('variant.product', 'product')
+      .addSelect(['product.id', 'product.name', 'product.slug'])
+      .leftJoin('product.images', 'img', 'img.sort_order = 0')
+      .addSelect(['img.id', 'img.image_url'])
+      .leftJoinAndSelect('m.warehouse', 'warehouse')
+      .leftJoin('m.created_by', 'user')
+      .addSelect(['user.id', 'user.full_name']);
+
+    // Filter by type (comma-separated)
+    if (filters.type) {
+      const types = filters.type.split(',').map((t) => t.trim());
+      qb.andWhere('m.type IN (:...types)', { types });
+    }
+
+    // Search by product name or variant SKU
+    if (filters.search) {
+      qb.andWhere(
+        '(LOWER(product.name) LIKE :search OR LOWER(variant.sku) LIKE :search)',
+        { search: `%${filters.search.toLowerCase()}%` },
+      );
+    }
+
+    // Filter by reference type
+    if (filters.referenceType) {
+      qb.andWhere('m.reference_type = :refType', { refType: filters.referenceType });
+    }
+
+    // Date range
+    if (filters.dateFrom) {
+      qb.andWhere('m.created_at >= :dateFrom', { dateFrom: filters.dateFrom });
+    }
+    if (filters.dateTo) {
+      qb.andWhere('m.created_at <= :dateTo', { dateTo: `${filters.dateTo}T23:59:59` });
+    }
+
+    // Filter by warehouse
+    if (filters.warehouseId) {
+      qb.andWhere('m.warehouse_id = :wid', { wid: filters.warehouseId });
+    }
+
+    qb.orderBy('m.created_at', 'DESC');
+
+    const [rows, total] = await qb.skip(offset).take(limit).getManyAndCount();
+
+    const data = rows.map((m) => {
+      const variant = m.variant || ({} as any);
+      const product = variant.product || ({} as any);
+      const primaryImage = product.images?.[0];
+      return {
+        id: m.id,
+        variant_id: variant.id,
+        warehouse_id: m.warehouse?.id,
+        type: m.type,
+        quantity: m.quantity,
+        stock_before: m.stock_before,
+        stock_after: m.stock_after,
+        reserved_before: m.reserved_before,
+        reserved_after: m.reserved_after,
+        reference_type: m.reference_type,
+        reference_id: m.reference_id,
+        notes: m.notes,
+        created_by: m.created_by?.id,
+        created_at: m.created_at,
+        variant: {
+          id: variant.id,
+          name: variant.name,
+          quantity: variant.quantity,
+          unit: variant.unit,
+          unit_display: variant.name || `${variant.quantity || ''} ${(variant.unit || '').toUpperCase()}`.trim(),
+          sku: variant.sku,
+          price: variant.price,
+          product: {
+            id: product.id,
+            name: product.name,
+            primaryImageUrl: primaryImage?.image_url || (primaryImage?.id ? `/api/v1/product-images/${primaryImage.id}/raw` : null),
+          },
+        },
+        createdByUser: m.created_by ? { id: m.created_by.id, name: (m.created_by as any).full_name || 'Unknown' } : null,
+      };
+    });
+
+    return { data, meta: { total, page, limit, pages: Math.ceil(total / limit) } };
+  }
+
+  /**
+   * Export stock movements as CSV string.
+   */
+  async exportMovementsCSV(filters: {
+    type?: string;
+    search?: string;
+    referenceType?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    warehouseId?: number;
+  }): Promise<string> {
+    // Re-use getAllMovements without pagination
+    const result = await this.getAllMovements({ ...filters, page: 1, limit: 10000 });
+    const rows = result.data;
+
+    const headers = ['ID', 'Date', 'Type', 'Product', 'SKU', 'Quantity', 'Stock Before', 'Stock After', 'Reserved Before', 'Reserved After', 'Reference', 'Notes', 'User'];
+    const csvRows = rows.map((m: any) => [
+      m.id,
+      new Date(m.created_at).toISOString(),
+      m.type,
+      `"${(m.variant?.product?.name || '').replace(/"/g, '""')}"`,
+      m.variant?.sku || '',
+      m.quantity,
+      m.stock_before ?? '',
+      m.stock_after ?? '',
+      m.reserved_before ?? '',
+      m.reserved_after ?? '',
+      m.reference_type ? `${m.reference_type}#${m.reference_id || ''}` : '',
+      `"${(m.notes || '').replace(/"/g, '""')}"`,
+      m.createdByUser?.name || '',
+    ].join(','));
+
+    return [headers.join(','), ...csvRows].join('\n');
+  }
+
+  /**
+   * Paginated global inventory batches with expiry filtering.
+   */
+  async getAllBatches(filters: {
+    page?: number;
+    limit?: number;
+    status?: string;
+    expiryFilter?: string;
+    supplierId?: number;
+    search?: string;
+    warehouseId?: number;
+  }): Promise<{ data: any[]; meta: { total: number; page: number; limit: number; pages: number } }> {
+    const page = Math.max(filters.page || 1, 1);
+    const limit = Math.min(Math.max(filters.limit || 25, 1), 100);
+    const offset = (page - 1) * limit;
+
+    const qb = this.batchRepo
+      .createQueryBuilder('b')
+      .leftJoinAndSelect('b.variant', 'variant')
+      .leftJoin('variant.product', 'product')
+      .addSelect(['product.id', 'product.name', 'product.slug'])
+      .leftJoinAndSelect('b.warehouse', 'warehouse')
+      .leftJoinAndSelect('b.supplier', 'supplier')
+      .leftJoin('b.purchase_order', 'po')
+      .addSelect(['po.id', 'po.po_number']);
+
+    // Filter by batch status
+    if (filters.status) {
+      qb.andWhere('b.status = :status', { status: filters.status });
+    }
+
+    // Expiry filter
+    const now = new Date();
+    if (filters.expiryFilter === 'expired') {
+      qb.andWhere('b.expiry_date IS NOT NULL AND b.expiry_date < :now', { now });
+    } else if (filters.expiryFilter === 'within7') {
+      const in7 = new Date();
+      in7.setDate(in7.getDate() + 7);
+      qb.andWhere('b.expiry_date IS NOT NULL AND b.expiry_date >= :now AND b.expiry_date <= :in7', { now, in7 });
+    } else if (filters.expiryFilter === 'within30') {
+      const in30 = new Date();
+      in30.setDate(in30.getDate() + 30);
+      qb.andWhere('b.expiry_date IS NOT NULL AND b.expiry_date >= :now AND b.expiry_date <= :in30', { now, in30 });
+    } else if (filters.expiryFilter === 'noExpiry') {
+      qb.andWhere('b.expiry_date IS NULL');
+    }
+
+    // Search by batch number or product name
+    if (filters.search) {
+      qb.andWhere(
+        '(LOWER(b.batch_number) LIKE :search OR LOWER(product.name) LIKE :search)',
+        { search: `%${filters.search.toLowerCase()}%` },
+      );
+    }
+
+    // Filter by supplier
+    if (filters.supplierId) {
+      qb.andWhere('b.supplier_id = :sid', { sid: filters.supplierId });
+    }
+
+    // Filter by warehouse
+    if (filters.warehouseId) {
+      qb.andWhere('b.warehouse_id = :wid', { wid: filters.warehouseId });
+    }
+
+    qb.orderBy('b.created_at', 'DESC');
+
+    const [rows, total] = await qb.skip(offset).take(limit).getManyAndCount();
+
+    const data = rows.map((b) => {
+      const variant = b.variant || ({} as any);
+      const product = variant.product || ({} as any);
+      return {
+        id: b.id,
+        variant_id: variant.id,
+        warehouse_id: b.warehouse?.id,
+        supplier_id: b.supplier?.id ?? null,
+        purchase_order_id: (b.purchase_order as any)?.id ?? null,
+        batch_number: b.batch_number,
+        quantity_received: b.quantity_received,
+        quantity_remaining: b.quantity_remaining,
+        expiry_date: b.expiry_date,
+        manufacturing_date: b.manufacturing_date,
+        status: b.status,
+        created_at: b.created_at,
+        variant: {
+          id: variant.id,
+          name: variant.name,
+          quantity: variant.quantity,
+          unit: variant.unit,
+          unit_display: variant.name || `${variant.quantity || ''} ${(variant.unit || '').toUpperCase()}`.trim(),
+          sku: variant.sku,
+          price: variant.price,
+          product: {
+            id: product.id,
+            name: product.name,
+            primaryImageUrl: null,
+          },
+        },
+        supplier: b.supplier ? { id: b.supplier.id, name: b.supplier.name } : null,
+        purchaseOrderNumber: (b.purchase_order as any)?.po_number ?? null,
+      };
+    });
+
+    return { data, meta: { total, page, limit, pages: Math.ceil(total / limit) } };
+  }
+
+  // ═══════════════════════════════════════════════════════════════
   // PRIVATE HELPERS
   // ═══════════════════════════════════════════════════════════════
 
