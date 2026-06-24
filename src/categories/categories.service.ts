@@ -753,41 +753,81 @@ export class CategoriesService {
    *                       Children of this ID become the top-level roots.
    */
   buildTree(categories: Category[], rootParentId?: number): any[] {
-    const map = new Map<number, any>();
+    const idMap = new Map<number, any>();
+    const pathMap = new Map<string, any>();
     const roots: any[] = [];
 
-    // First pass: create map entries with Number() keys for consistency
+    // First pass: create map entries, resolve parent_id via multiple strategies
     for (const cat of categories) {
-      map.set(Number(cat.id), {
+      // Resolve parent_id: try raw FK → loaded relation → derive from path
+      let parentId = (cat as any).parent_id ?? (cat as any).parentId ?? cat.parent?.id ?? null;
+
+      const path = cat.path || cat.slug;
+
+      // If parent_id is still null but path has slashes, derive from path
+      if (parentId == null && path && path.includes('/')) {
+        // Will be resolved in second pass via pathMap
+        parentId = '__FROM_PATH__';
+      }
+
+      const node = {
         ...cat,
+        parent_id: parentId === '__FROM_PATH__' ? null : parentId, // Temporarily null, fixed in pass 2
         children: [],
-      });
+      };
+
+      idMap.set(Number(cat.id), node);
+      if (path) {
+        pathMap.set(path, node);
+      }
     }
 
-    // Second pass: build parent-child relationships
+    // Second pass: build parent-child relationships using path (primary) then parent_id (fallback)
     for (const cat of categories) {
-      const node = map.get(Number(cat.id));
+      const node = idMap.get(Number(cat.id));
+      if (!node) continue;
 
-      // Resolve parent_id: try raw FK property first, then loaded relation
-      const parentId = (cat as any).parent_id ?? (cat as any).parentId ?? cat.parent?.id ?? null;
+      const path = cat.path || cat.slug;
+      let resolved = false;
 
-      if (parentId != null) {
-        const numParentId = Number(parentId);
+      // Strategy 1: Use materialized path to find parent
+      if (path && path.includes('/')) {
+        const parentPath = path.substring(0, path.lastIndexOf('/'));
+        const parentNode = pathMap.get(parentPath);
+        if (parentNode) {
+          node.parent_id = parentNode.id; // Set explicit parent_id for frontend
 
-        // If rootParentId is specified, categories whose parent is rootParentId are roots
-        if (rootParentId !== undefined && numParentId === Number(rootParentId)) {
-          roots.push(node);
-        } else if (map.has(numParentId)) {
-          // Normal case: attach to parent in the map
-          map.get(numParentId)!.children.push(node);
-        } else {
-          // Orphan: parent not in the set → push to root (don't crash)
-          roots.push(node);
+          if (rootParentId !== undefined && Number(parentNode.id) === Number(rootParentId)) {
+            roots.push(node);
+          } else {
+            parentNode.children.push(node);
+          }
+          resolved = true;
         }
-      } else {
-        // No parent → this is a root category
-        if (rootParentId === undefined) {
-          roots.push(node);
+      }
+
+      // Strategy 2: Fall back to parent_id if path didn't resolve
+      if (!resolved) {
+        const parentId = (cat as any).parent_id ?? (cat as any).parentId ?? cat.parent?.id ?? null;
+
+        if (parentId != null) {
+          const numParentId = Number(parentId);
+          node.parent_id = numParentId;
+
+          if (rootParentId !== undefined && numParentId === Number(rootParentId)) {
+            roots.push(node);
+          } else if (idMap.has(numParentId)) {
+            idMap.get(numParentId)!.children.push(node);
+          } else {
+            // Orphan: parent not in the set → push to root
+            roots.push(node);
+          }
+        } else {
+          // No parent → this is a root category
+          node.parent_id = null;
+          if (rootParentId === undefined) {
+            roots.push(node);
+          }
         }
       }
     }

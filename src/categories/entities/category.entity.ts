@@ -99,6 +99,7 @@ export class Category {
   is_featured: boolean;
 
   /** Show on the homepage (e.g., "Shop by Category" section) */
+  @Index()
   @Column({ type: 'boolean', default: false })
   show_in_homepage: boolean;
 

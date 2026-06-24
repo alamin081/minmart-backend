@@ -96,6 +96,16 @@ export class CollectionsService {
     });
   }
 
+  /**
+   * Admin: returns ALL collections (including inactive) with product counts.
+   */
+  async findAllForAdmin(): Promise<Collection[]> {
+    return this.collectionRepo.find({
+      relations: ['collection_products'],
+      order: { display_order: 'ASC', name: 'ASC' },
+    });
+  }
+
   async findFeatured(): Promise<Collection[]> {
     return this.collectionRepo.find({
       where: { is_featured: true, is_active: true },
@@ -106,41 +116,57 @@ export class CollectionsService {
   async findOneById(id: number): Promise<Collection> {
     const collection = await this.collectionRepo.findOne({
       where: { id },
-      relations: [
-        'collection_products',
-        'collection_products.product',
-        'collection_products.product.images',
-        'collection_products.product.defaultVariant',
-        'collection_products.product.tags',
-      ],
     });
     if (!collection) throw new NotFoundException(`Collection ${id} not found`);
+
+    // Use QueryBuilder to properly load nested product relations
+    const collectionProducts = await this.collectionProductRepo
+      .createQueryBuilder('cp')
+      .leftJoinAndSelect('cp.product', 'product')
+      .leftJoinAndSelect('product.images', 'images')
+      .leftJoinAndSelect('product.defaultVariant', 'defaultVariant')
+      .leftJoinAndSelect('product.category', 'category')
+      .leftJoinAndSelect('product.inventory', 'inventory')
+      .leftJoinAndSelect('product.variants', 'variants')
+      .leftJoinAndSelect('product.tags', 'tags')
+      .where('cp.collection_id = :colId', { colId: collection.id })
+      .orderBy('cp.display_order', 'ASC')
+      .getMany();
+
+    collection.collection_products = collectionProducts;
     return collection;
   }
 
   async findBySlug(slug: string): Promise<Collection> {
+    // First get the collection itself
     const collection = await this.collectionRepo.findOne({
       where: { slug, is_active: true },
-      relations: [
-        'collection_products',
-        'collection_products.product',
-        'collection_products.product.images',
-        'collection_products.product.defaultVariant',
-        'collection_products.product.tags',
-      ],
     });
     if (!collection) throw new NotFoundException(`Collection "${slug}" not found`);
 
-    // Sort products by display_order
-    if (collection.collection_products) {
-      collection.collection_products.sort((a, b) => a.display_order - b.display_order);
-    }
+    // Use QueryBuilder to properly load nested product relations
+    // (.find() with relations fails because CollectionProduct has eager:true on product)
+    const collectionProducts = await this.collectionProductRepo
+      .createQueryBuilder('cp')
+      .leftJoinAndSelect('cp.product', 'product')
+      .leftJoinAndSelect('product.images', 'images')
+      .leftJoinAndSelect('product.defaultVariant', 'defaultVariant')
+      .leftJoinAndSelect('product.category', 'category')
+      .leftJoinAndSelect('product.inventory', 'inventory')
+      .leftJoinAndSelect('product.variants', 'variants')
+      .leftJoinAndSelect('product.tags', 'tags')
+      .where('cp.collection_id = :colId', { colId: collection.id })
+      .andWhere('product.status = :status', { status: 'ACTIVE' })
+      .orderBy('cp.display_order', 'ASC')
+      .getMany();
 
+    collection.collection_products = collectionProducts;
     return collection;
   }
 
   /**
    * Get featured collections with limited products (for homepage).
+   * Uses QueryBuilder to ensure product images and variants are fully loaded.
    */
   async getHomepageCollections(productLimit = 10): Promise<any[]> {
     const collections = await this.collectionRepo.find({
@@ -150,14 +176,23 @@ export class CollectionsService {
 
     const result: any[] = [];
     for (const col of collections) {
-      const products = await this.collectionProductRepo.find({
+      // QueryBuilder to force-load all nested relations (eager:true on product causes issues with .find())
+      const products = await this.collectionProductRepo
+        .createQueryBuilder('cp')
+        .leftJoinAndSelect('cp.product', 'product')
+        .leftJoinAndSelect('product.images', 'images')
+        .leftJoinAndSelect('product.defaultVariant', 'defaultVariant')
+        .leftJoinAndSelect('product.category', 'category')
+        .leftJoinAndSelect('product.inventory', 'inventory')
+        .leftJoinAndSelect('product.variants', 'variants')
+        .where('cp.collection_id = :colId', { colId: col.id })
+        .andWhere('product.status = :status', { status: 'ACTIVE' })
+        .orderBy('cp.display_order', 'ASC')
+        .take(productLimit)
+        .getMany();
+
+      const totalCount = await this.collectionProductRepo.count({
         where: { collection: { id: col.id } },
-        relations: [
-          'product', 'product.images',
-          'product.defaultVariant', 'product.tags',
-        ],
-        order: { display_order: 'ASC' },
-        take: productLimit,
       });
 
       result.push({
@@ -168,9 +203,7 @@ export class CollectionsService {
         type: col.type,
         image_url: col.image_url,
         products: products.map((cp) => cp.product),
-        total_products: await this.collectionProductRepo.count({
-          where: { collection: { id: col.id } },
-        }),
+        total_products: totalCount,
       });
     }
 
@@ -382,7 +415,7 @@ export class CollectionsService {
       // In-stock filter
       if (filters.inStock) {
         qb.andWhere(
-          'EXISTS (SELECT 1 FROM inventory inv WHERE inv.product_id = product.id AND inv.stock - inv.reserved_stock > 0)',
+          'EXISTS (SELECT 1 FROM warehouse_stock ws WHERE ws.product_id = product.id AND ws.stock - ws.reserved_stock > 0)',
         );
       }
 

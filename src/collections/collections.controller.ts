@@ -73,6 +73,13 @@ export class CollectionsController {
     return this.service.getHomepageCollections(limit || 10);
   }
 
+  @Get('admin/all')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN, Role.MANAGER)
+  findAllAdmin() {
+    return this.service.findAllForAdmin();
+  }
+
   // ─── Public: Single collection ─────────────────────────────────
 
   @Public()
