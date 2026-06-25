@@ -2,7 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Tag } from './entities/tag.entity';
-import { ProductTag } from './entities/product-tag.entity';
+import { ProductTag } from '../products/entities/product-tag.entity';
 
 @Injectable()
 export class TagsService {

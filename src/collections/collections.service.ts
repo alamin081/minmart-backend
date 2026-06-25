@@ -100,10 +100,20 @@ export class CollectionsService {
    * Admin: returns ALL collections (including inactive) with product counts.
    */
   async findAllForAdmin(): Promise<Collection[]> {
-    return this.collectionRepo.find({
+    const collections = await this.collectionRepo.find({
       relations: ['collection_products'],
       order: { display_order: 'ASC', name: 'ASC' },
     });
+
+    // Filter out collection_products where the product is null/undefined (indicating a soft-deleted product)
+    for (const col of collections) {
+      if (col.collection_products) {
+        col.collection_products = col.collection_products.filter(
+          (cp) => cp.product !== null && cp.product !== undefined,
+        );
+      }
+    }
+    return collections;
   }
 
   async findFeatured(): Promise<Collection[]> {
@@ -122,7 +132,7 @@ export class CollectionsService {
     // Use QueryBuilder to properly load nested product relations
     const collectionProducts = await this.collectionProductRepo
       .createQueryBuilder('cp')
-      .leftJoinAndSelect('cp.product', 'product')
+      .innerJoinAndSelect('cp.product', 'product')
       .leftJoinAndSelect('product.images', 'images')
       .leftJoinAndSelect('product.defaultVariant', 'defaultVariant')
       .leftJoinAndSelect('product.category', 'category')
@@ -148,7 +158,7 @@ export class CollectionsService {
     // (.find() with relations fails because CollectionProduct has eager:true on product)
     const collectionProducts = await this.collectionProductRepo
       .createQueryBuilder('cp')
-      .leftJoinAndSelect('cp.product', 'product')
+      .innerJoinAndSelect('cp.product', 'product')
       .leftJoinAndSelect('product.images', 'images')
       .leftJoinAndSelect('product.defaultVariant', 'defaultVariant')
       .leftJoinAndSelect('product.category', 'category')
@@ -179,7 +189,7 @@ export class CollectionsService {
       // QueryBuilder to force-load all nested relations (eager:true on product causes issues with .find())
       const products = await this.collectionProductRepo
         .createQueryBuilder('cp')
-        .leftJoinAndSelect('cp.product', 'product')
+        .innerJoinAndSelect('cp.product', 'product')
         .leftJoinAndSelect('product.images', 'images')
         .leftJoinAndSelect('product.defaultVariant', 'defaultVariant')
         .leftJoinAndSelect('product.category', 'category')
@@ -191,9 +201,12 @@ export class CollectionsService {
         .take(productLimit)
         .getMany();
 
-      const totalCount = await this.collectionProductRepo.count({
-        where: { collection: { id: col.id } },
-      });
+      const totalCount = await this.collectionProductRepo
+        .createQueryBuilder('cp')
+        .innerJoin('cp.product', 'product')
+        .where('cp.collection_id = :colId', { colId: col.id })
+        .andWhere('product.status = :status', { status: 'ACTIVE' })
+        .getCount();
 
       result.push({
         id: col.id,

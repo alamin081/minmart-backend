@@ -589,16 +589,13 @@ export class InventoryService {
     const limit = Math.min(Math.max(filters.limit || 25, 1), 100);
     const offset = (page - 1) * limit;
 
-    const qb = this.stockRepo
-      .createQueryBuilder('ws')
-      .leftJoinAndSelect('ws.variant', 'variant')
-      .leftJoin('variant.product', 'product')
-      .addSelect(['product.id', 'product.name', 'product.slug'])
+    const qb = this.variantRepo
+      .createQueryBuilder('variant')
+      .innerJoin('variant.product', 'product')
       .leftJoin('product.images', 'img', 'img.sort_order = 0')
-      .addSelect(['img.id', 'img.image_url'])
-      .leftJoinAndSelect('ws.warehouse', 'warehouse')
       .leftJoin('product.category', 'category')
-      .addSelect(['category.id', 'category.name']);
+      .leftJoin(WarehouseStock, 'ws', 'ws.variant_id = variant.id')
+      .leftJoin('ws.warehouse', 'warehouse');
 
     // Search by product name or variant SKU
     if (filters.search) {
@@ -610,12 +607,16 @@ export class InventoryService {
 
     // Filter by stock status
     if (filters.status) {
-      qb.andWhere('ws.status = :status', { status: filters.status });
+      if (filters.status === 'OUT_OF_STOCK') {
+        qb.andWhere("(ws.status = :status OR ws.status IS NULL)", { status: filters.status });
+      } else {
+        qb.andWhere('ws.status = :status', { status: filters.status });
+      }
     }
 
     // Filter by warehouse
     if (filters.warehouseId) {
-      qb.andWhere('ws.warehouse_id = :wid', { wid: filters.warehouseId });
+      qb.andWhere('(ws.warehouse_id = :wid OR ws.warehouse_id IS NULL)', { wid: filters.warehouseId });
     }
 
     // Filter by category
@@ -623,52 +624,84 @@ export class InventoryService {
       qb.andWhere('product.category_id = :cid', { cid: filters.categoryId });
     }
 
+    // Selecting flat raw fields
+    qb.select([
+      'variant.id AS variant_id',
+      'variant.name AS variant_name',
+      'variant.sku AS variant_sku',
+      'variant.price AS variant_price',
+      'variant.quantity AS variant_quantity',
+      'variant.unit AS variant_unit',
+      
+      'product.id AS product_id',
+      'product.name AS product_name',
+      'product.slug AS product_slug',
+      
+      'img.id AS img_id',
+      'img.image_url AS img_image_url',
+      
+      'category.id AS category_id',
+      'category.name AS category_name',
+      
+      'ws.id AS stock_id',
+      'ws.stock AS stock',
+      'ws.reserved_stock AS reserved_stock',
+      'ws.low_stock_threshold AS low_stock_threshold',
+      'ws.status AS status',
+      'ws.version AS version',
+      'ws.created_at AS created_at',
+      'ws.updated_at AS updated_at',
+      
+      'warehouse.id AS warehouse_id',
+      'warehouse.name AS warehouse_name',
+    ]);
+
     // Sorting
     const sortField = filters.sortBy || 'updated_at';
     const sortOrder = filters.sortOrder || 'DESC';
     const sortMap: Record<string, string> = {
-      stock: 'ws.stock',
-      reserved_stock: 'ws.reserved_stock',
-      status: 'ws.status',
-      updated_at: 'ws.updated_at',
-      created_at: 'ws.created_at',
+      stock: 'COALESCE(ws.stock, 0)',
+      reserved_stock: 'COALESCE(ws.reserved_stock, 0)',
+      status: "COALESCE(ws.status, 'OUT_OF_STOCK')",
+      updated_at: 'COALESCE(ws.updated_at, variant.created_at)',
+      created_at: 'variant.created_at',
       product_name: 'product.name',
       sku: 'variant.sku',
     };
-    qb.orderBy(sortMap[sortField] || 'ws.updated_at', sortOrder);
+    qb.orderBy(sortMap[sortField] || 'variant.created_at', sortOrder);
 
-    const [rows, total] = await qb.skip(offset).take(limit).getManyAndCount();
+    const total = await qb.getCount();
+    const rawRows = await qb.offset(offset).limit(limit).getRawMany();
 
     // Transform to match frontend StockItem shape
-    const data = rows.map((ws) => {
-      const variant = ws.variant || ({} as any);
-      const product = variant.product || ({} as any);
-      const primaryImage = product.images?.[0];
+    const data = rawRows.map((row) => {
+      const primaryImageUrl = row.img_image_url || (row.img_id ? `/product-images/file/${row.img_id}` : null);
+      
       return {
-        id: ws.id,
-        variant_id: variant.id,
-        warehouse_id: ws.warehouse?.id,
-        product_id: product.id,
-        stock: ws.stock,
-        reserved_stock: ws.reserved_stock,
-        low_stock_threshold: ws.low_stock_threshold,
-        status: ws.status,
-        version: ws.version,
-        created_at: ws.created_at,
-        updated_at: ws.updated_at,
+        id: row.stock_id || null,
+        variant_id: row.variant_id,
+        warehouse_id: row.warehouse_id || 1, // Default to warehouse 1 (KURIL) if not stocked yet
+        product_id: row.product_id,
+        stock: row.stock !== null ? parseInt(row.stock) : 0,
+        reserved_stock: row.reserved_stock !== null ? parseInt(row.reserved_stock) : 0,
+        low_stock_threshold: row.low_stock_threshold !== null ? parseInt(row.low_stock_threshold) : 10,
+        status: row.status || 'OUT_OF_STOCK',
+        version: row.version !== null ? parseInt(row.version) : 1,
+        created_at: row.created_at || null,
+        updated_at: row.updated_at || null,
         lastMovementAt: null,
         variant: {
-          id: variant.id,
-          name: variant.name,
-          quantity: variant.quantity,
-          unit: variant.unit,
-          unit_display: variant.name || `${variant.quantity || ''} ${(variant.unit || '').toUpperCase()}`.trim(),
-          sku: variant.sku,
-          price: variant.price,
+          id: row.variant_id,
+          name: row.variant_name,
+          quantity: row.variant_quantity,
+          unit: row.variant_unit,
+          unit_display: row.variant_name || `${row.variant_quantity || ''} ${(row.variant_unit || '').toUpperCase()}`.trim(),
+          sku: row.variant_sku,
+          price: row.variant_price,
           product: {
-            id: product.id,
-            name: product.name,
-            primaryImageUrl: primaryImage?.image_url || (primaryImage?.id ? `/api/v1/product-images/${primaryImage.id}/raw` : null),
+            id: row.product_id,
+            name: row.product_name,
+            primaryImageUrl,
           },
         },
       };
@@ -681,11 +714,13 @@ export class InventoryService {
    * Aggregate stock summary stats for dashboard cards.
    */
   async getStockSummaryStats(): Promise<any> {
-    const counts = await this.stockRepo
-      .createQueryBuilder('ws')
-      .select('ws.status', 'status')
-      .addSelect('COUNT(*)', 'count')
-      .groupBy('ws.status')
+    const counts = await this.variantRepo
+      .createQueryBuilder('variant')
+      .innerJoin('variant.product', 'product')
+      .leftJoin(WarehouseStock, 'ws', 'ws.variant_id = variant.id')
+      .select("COALESCE(ws.status, 'OUT_OF_STOCK')", 'status')
+      .addSelect('COUNT(DISTINCT variant.id)', 'count')
+      .groupBy("COALESCE(ws.status, 'OUT_OF_STOCK')")
       .getRawMany();
 
     const statusMap: Record<string, number> = {};
@@ -698,7 +733,8 @@ export class InventoryService {
     // Total stock value = SUM(stock * variant.price)
     const valueResult = await this.stockRepo
       .createQueryBuilder('ws')
-      .leftJoin('ws.variant', 'variant')
+      .innerJoin('ws.variant', 'variant')
+      .innerJoin('variant.product', 'product')
       .select('COALESCE(SUM(ws.stock * variant.price), 0)', 'totalValue')
       .getRawOne();
 
@@ -718,48 +754,76 @@ export class InventoryService {
    * Get items with LOW_STOCK or OUT_OF_STOCK status.
    */
   async getLowStockItems(limit = 5): Promise<any[]> {
-    const rows = await this.stockRepo
-      .createQueryBuilder('ws')
-      .leftJoinAndSelect('ws.variant', 'variant')
-      .leftJoin('variant.product', 'product')
-      .addSelect(['product.id', 'product.name', 'product.slug'])
+    const qb = this.variantRepo
+      .createQueryBuilder('variant')
+      .innerJoin('variant.product', 'product')
       .leftJoin('product.images', 'img', 'img.sort_order = 0')
-      .addSelect(['img.id', 'img.image_url'])
-      .leftJoinAndSelect('ws.warehouse', 'warehouse')
-      .where('ws.status IN (:...statuses)', { statuses: ['LOW_STOCK', 'OUT_OF_STOCK'] })
-      .orderBy('(ws.stock - ws.reserved_stock)', 'ASC')
-      .take(limit)
-      .getMany();
+      .leftJoin(WarehouseStock, 'ws', 'ws.variant_id = variant.id')
+      .leftJoin('ws.warehouse', 'warehouse')
+      .where("(ws.status IN (:...statuses) OR ws.status IS NULL)", { statuses: ['LOW_STOCK', 'OUT_OF_STOCK'] });
 
-    return rows.map((ws) => {
-      const variant = ws.variant || ({} as any);
-      const product = variant.product || ({} as any);
-      const primaryImage = product.images?.[0];
+    qb.select([
+      'variant.id AS variant_id',
+      'variant.name AS variant_name',
+      'variant.sku AS variant_sku',
+      'variant.price AS variant_price',
+      'variant.quantity AS variant_quantity',
+      'variant.unit AS variant_unit',
+      
+      'product.id AS product_id',
+      'product.name AS product_name',
+      'product.slug AS product_slug',
+      
+      'img.id AS img_id',
+      'img.image_url AS img_image_url',
+      
+      'ws.id AS stock_id',
+      'ws.stock AS stock',
+      'ws.reserved_stock AS reserved_stock',
+      'ws.low_stock_threshold AS low_stock_threshold',
+      'ws.status AS status',
+      'ws.version AS version',
+      'ws.created_at AS created_at',
+      'ws.updated_at AS updated_at',
+      
+      'warehouse.id AS warehouse_id',
+      'warehouse.name AS warehouse_name',
+    ]);
+
+    qb.addSelect('COALESCE(ws.stock, 0) - COALESCE(ws.reserved_stock, 0)', 'available_stock')
+      .orderBy('available_stock', 'ASC')
+      .limit(limit);
+
+    const rawRows = await qb.getRawMany();
+
+    return rawRows.map((row) => {
+      const primaryImageUrl = row.img_image_url || (row.img_id ? `/product-images/file/${row.img_id}` : null);
+      
       return {
-        id: ws.id,
-        variant_id: variant.id,
-        warehouse_id: ws.warehouse?.id,
-        product_id: product.id,
-        stock: ws.stock,
-        reserved_stock: ws.reserved_stock,
-        low_stock_threshold: ws.low_stock_threshold,
-        status: ws.status,
-        version: ws.version,
-        created_at: ws.created_at,
-        updated_at: ws.updated_at,
+        id: row.stock_id || null,
+        variant_id: row.variant_id,
+        warehouse_id: row.warehouse_id || 1, // Default to warehouse 1 (KURIL) if not stocked yet
+        product_id: row.product_id,
+        stock: row.stock !== null ? parseInt(row.stock) : 0,
+        reserved_stock: row.reserved_stock !== null ? parseInt(row.reserved_stock) : 0,
+        low_stock_threshold: row.low_stock_threshold !== null ? parseInt(row.low_stock_threshold) : 10,
+        status: row.status || 'OUT_OF_STOCK',
+        version: row.version !== null ? parseInt(row.version) : 1,
+        created_at: row.created_at || null,
+        updated_at: row.updated_at || null,
         lastMovementAt: null,
         variant: {
-          id: variant.id,
-          name: variant.name,
-          quantity: variant.quantity,
-          unit: variant.unit,
-          unit_display: variant.name || `${variant.quantity || ''} ${(variant.unit || '').toUpperCase()}`.trim(),
-          sku: variant.sku,
-          price: variant.price,
+          id: row.variant_id,
+          name: row.variant_name,
+          quantity: row.variant_quantity,
+          unit: row.variant_unit,
+          unit_display: row.variant_name || `${row.variant_quantity || ''} ${(row.variant_unit || '').toUpperCase()}`.trim(),
+          sku: row.variant_sku,
+          price: row.variant_price,
           product: {
-            id: product.id,
-            name: product.name,
-            primaryImageUrl: primaryImage?.image_url || (primaryImage?.id ? `/api/v1/product-images/${primaryImage.id}/raw` : null),
+            id: row.product_id,
+            name: row.product_name,
+            primaryImageUrl,
           },
         },
       };
@@ -782,7 +846,7 @@ export class InventoryService {
         .createQueryBuilder(WarehouseStock, 'ws')
         .setLock('pessimistic_write')
         .leftJoinAndSelect('ws.variant', 'variant')
-        .leftJoin('variant.product', 'product')
+        .innerJoin('variant.product', 'product')
         .addSelect(['product.id', 'product.name'])
         .where('ws.variant_id = :vid AND ws.warehouse_id = :wid', {
           vid: dto.variant_id,
@@ -790,30 +854,54 @@ export class InventoryService {
         })
         .getOne();
 
+      let stockBefore = 0;
+      let reservedBefore = 0;
+
       if (!stock) {
-        throw new NotFoundException(`Stock not found for variant ${dto.variant_id} in warehouse ${dto.warehouse_id}`);
+        if (dto.adjustment_type === 'remove') {
+          throw new BadRequestException(`Cannot remove stock for variant ${dto.variant_id} in warehouse ${dto.warehouse_id} because no stock entry exists.`);
+        }
+
+        const variant = await queryRunner.manager.findOne(ProductVariant, {
+          where: { id: dto.variant_id },
+          relations: ['product'],
+        });
+        if (!variant) throw new NotFoundException('Variant not found');
+
+        const initialStock = dto.quantity;
+        if (initialStock < 0) throw new BadRequestException('Cannot set stock to negative value');
+
+        stock = queryRunner.manager.create(WarehouseStock, {
+          variant: { id: dto.variant_id } as any,
+          warehouse: { id: dto.warehouse_id } as any,
+          product: variant.product ? { id: variant.product.id } as any : undefined,
+          stock: initialStock,
+          reserved_stock: 0,
+          low_stock_threshold: 10,
+          status: this.computeStatus(initialStock, 0, 10),
+        });
+      } else {
+        stockBefore = stock.stock;
+        reservedBefore = stock.reserved_stock;
+
+        switch (dto.adjustment_type) {
+          case 'set':
+            if (dto.quantity < 0) throw new BadRequestException('Cannot set stock to negative value');
+            stock.stock = dto.quantity;
+            break;
+          case 'add':
+            stock.stock += dto.quantity;
+            break;
+          case 'remove':
+            if (stock.stock - dto.quantity < 0) throw new BadRequestException('Adjustment would result in negative stock');
+            stock.stock -= dto.quantity;
+            break;
+          default:
+            throw new BadRequestException(`Invalid adjustment_type: ${dto.adjustment_type}`);
+        }
+        stock.status = this.computeStatus(stock.stock, stock.reserved_stock, stock.low_stock_threshold);
       }
 
-      const stockBefore = stock.stock;
-      const reservedBefore = stock.reserved_stock;
-
-      switch (dto.adjustment_type) {
-        case 'set':
-          if (dto.quantity < 0) throw new BadRequestException('Cannot set stock to negative value');
-          stock.stock = dto.quantity;
-          break;
-        case 'add':
-          stock.stock += dto.quantity;
-          break;
-        case 'remove':
-          if (stock.stock - dto.quantity < 0) throw new BadRequestException('Adjustment would result in negative stock');
-          stock.stock -= dto.quantity;
-          break;
-        default:
-          throw new BadRequestException(`Invalid adjustment_type: ${dto.adjustment_type}`);
-      }
-
-      stock.status = this.computeStatus(stock.stock, stock.reserved_stock, stock.low_stock_threshold);
       await queryRunner.manager.save(WarehouseStock, stock);
 
       // Audit log
@@ -905,6 +993,7 @@ export class InventoryService {
 
     const qb = this.movementRepo
       .createQueryBuilder('m')
+      .withDeleted()
       .leftJoinAndSelect('m.variant', 'variant')
       .leftJoin('variant.product', 'product')
       .addSelect(['product.id', 'product.name', 'product.slug'])
@@ -980,7 +1069,7 @@ export class InventoryService {
           product: {
             id: product.id,
             name: product.name,
-            primaryImageUrl: primaryImage?.image_url || (primaryImage?.id ? `/api/v1/product-images/${primaryImage.id}/raw` : null),
+            primaryImageUrl: primaryImage?.image_url || (primaryImage?.id ? `/product-images/file/${primaryImage.id}` : null),
           },
         },
         createdByUser: m.created_by ? { id: m.created_by.id, name: (m.created_by as any).full_name || 'Unknown' } : null,
@@ -1044,7 +1133,7 @@ export class InventoryService {
     const qb = this.batchRepo
       .createQueryBuilder('b')
       .leftJoinAndSelect('b.variant', 'variant')
-      .leftJoin('variant.product', 'product')
+      .innerJoin('variant.product', 'product')
       .addSelect(['product.id', 'product.name', 'product.slug'])
       .leftJoinAndSelect('b.warehouse', 'warehouse')
       .leftJoinAndSelect('b.supplier', 'supplier')
