@@ -196,9 +196,8 @@ export class InventoryController {
     return this.service.create(dto);
   }
 
+  @Public()
   @Get('product/:id')
-  @UseGuards(RolesGuard)
-  @Roles(Role.ADMIN, Role.MANAGER)
   findByProduct(@Param('id', ParseIntPipe) id: number) {
     return this.service.findByProduct(id);
   }
