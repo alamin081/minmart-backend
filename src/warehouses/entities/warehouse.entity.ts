@@ -23,6 +23,18 @@ export class Warehouse {
   @Column({ type: 'boolean', default: true })
   is_active: boolean;
 
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true })
+  latitude: number;
+
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true })
+  longitude: number;
+
+  @Column({ type: 'decimal', default: 15 })
+  delivery_radius_km: number;
+
+  @Column({ nullable: true })
+  coverage_area: string;
+
   @CreateDateColumn()
   created_at: Date;
 

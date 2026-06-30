@@ -41,6 +41,18 @@ export class UserAddress {
   @Column({ type: 'boolean', default: false })
   is_default: boolean;
 
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true })
+  latitude: number;
+
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true })
+  longitude: number;
+
+  @Column({ nullable: true })
+  formatted_address: string;
+
+  @Column({ nullable: true })
+  division: string;
+
   @CreateDateColumn()
   created_at: Date;
 
