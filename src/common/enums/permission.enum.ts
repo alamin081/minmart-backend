@@ -67,6 +67,12 @@ export enum Permission {
 
   // Admin Analytics
   ADMIN_ANALYTICS = 'admin:analytics',
+
+  // Banners
+  BANNERS_CREATE = 'banners:create',
+  BANNERS_READ = 'banners:read',
+  BANNERS_UPDATE = 'banners:update',
+  BANNERS_DELETE = 'banners:delete',
 }
 
 /**
@@ -120,6 +126,11 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     Permission.NOTIFICATIONS_READ,
     // Admin
     Permission.ADMIN_ANALYTICS,
+    // Banners
+    Permission.BANNERS_CREATE,
+    Permission.BANNERS_READ,
+    Permission.BANNERS_UPDATE,
+    Permission.BANNERS_DELETE,
   ],
 
   [Role.MANAGER]: [

@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, DeepPartial } from 'typeorm';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Product } from './entities/product.entity';
 import { ProductVariant } from './entities/product-variant.entity';
 import { ProductAttribute } from './entities/product-attribute.entity';
@@ -17,6 +18,7 @@ import { PaginatedResult } from '../common/interfaces/paginated-result.interface
 import { UnitType } from '../common/enums/unit-type.enum';
 import { formatUnit, validateQuantityForUnit } from '../common/utils/unit.utils';
 import { formatUnitWithAutoConversion, compareQuantities } from '../common/utils/unit-conversion.utils';
+import { hasDiscount, calculateDiscountPercent } from '../common/helpers/pricing.helper';
 
 @Injectable()
 export class ProductsService {
@@ -36,6 +38,7 @@ export class ProductsService {
     @InjectRepository(ProductTag)
     private readonly tagRepository: Repository<ProductTag>,
     private readonly dataSource: DataSource,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -133,7 +136,6 @@ export class ProductsService {
             sku: vDto.sku,
             barcode: vDto.barcode,
             price: vDto.price,
-            discount_price: vDto.discount_price,
             cost_price: vDto.cost_price,
             weight: vDto.weight,
             quantity: vDto.quantity,
@@ -362,7 +364,7 @@ export class ProductsService {
       if (dto.price !== undefined) { defaultVariant.price = dto.price; variantChanged = true; }
       if (dto.sku !== undefined) { defaultVariant.sku = dto.sku; variantChanged = true; }
       if (dto.weight !== undefined) { defaultVariant.weight = dto.weight; variantChanged = true; }
-      if (dto.discount_price !== undefined) { defaultVariant.discount_price = dto.discount_price; variantChanged = true; }
+
       if (dto.cost_price !== undefined) { defaultVariant.cost_price = dto.cost_price; variantChanged = true; }
       if (dto.quantity !== undefined) { defaultVariant.quantity = dto.quantity; variantChanged = true; }
       if (dto.unit !== undefined) { defaultVariant.unit = dto.unit; variantChanged = true; }
@@ -384,6 +386,7 @@ export class ProductsService {
     const product = await this.productRepository.findOne({ where: { id } });
     if (!product) throw new NotFoundException('Product not found');
     await this.productRepository.softRemove(product);
+    this.eventEmitter.emit('product.deleted', { productId: id });
   }
 
   // Hard delete (admin only)
@@ -457,7 +460,6 @@ export class ProductsService {
       sku: dto.sku,
       barcode: dto.barcode,
       price: dto.price,
-      discount_price: dto.discount_price,
       cost_price: dto.cost_price,
       weight: dto.weight,
       quantity: dto.quantity,
@@ -647,7 +649,6 @@ export class ProductsService {
       name: 'Standard',
       sku: dto.sku || `${product.slug}-default`,
       price: dto.price,
-      discount_price: dto.discount_price,
       cost_price: dto.cost_price,
       weight: dto.weight,
       quantity: dto.quantity ?? dto.weight ?? null,
@@ -713,26 +714,14 @@ export class ProductsService {
   private validateVariantPricing(data: {
     price?: number;
     compare_at_price?: number;
-    discount_price?: number;
   }): void {
-    const { price, compare_at_price, discount_price } = data;
+    const { price, compare_at_price } = data;
     if (price == null) return;
 
     if (compare_at_price != null && compare_at_price < price) {
       throw new BadRequestException(
         `Compare at price (${compare_at_price}) cannot be less than selling price (${price})`,
       );
-    }
-
-    if (discount_price != null) {
-      if (discount_price >= price) {
-        throw new BadRequestException(
-          `Discount price (${discount_price}) must be less than regular price (${price})`,
-        );
-      }
-      if (discount_price < 0) {
-        throw new BadRequestException('Discount price cannot be negative');
-      }
     }
   }
 
@@ -803,7 +792,6 @@ export class ProductsService {
 
       // Pricing from default variant (backward compatible flat fields)
       price: dv ? Number(dv.price) : null,
-      discount_price: dv?.discount_price ? Number(dv.discount_price) : null,
       sku: dv?.sku || null,
       compare_at_price: dv?.compare_at_price ? Number(dv.compare_at_price) : null,
 
@@ -818,7 +806,6 @@ export class ProductsService {
    */
   private transformVariantResponse(v: ProductVariant): any {
     const price = Number(v.price);
-    const discountPrice = v.discount_price ? Number(v.discount_price) : null;
     const costPrice = v.cost_price ? Number(v.cost_price) : null;
     const compareAtPrice = v.compare_at_price ? Number(v.compare_at_price) : null;
     const quantity = v.quantity ? Number(v.quantity) : null;
@@ -828,19 +815,13 @@ export class ProductsService {
       unitDisplay = formatUnitWithAutoConversion(quantity, v.unit);
     }
 
-    let discountPercent = 0;
-    if (compareAtPrice && compareAtPrice > price) {
-      discountPercent = Math.round(
-        ((compareAtPrice - price) / compareAtPrice) * 100,
-      );
-    }
+    const discountPercent = calculateDiscountPercent(price, compareAtPrice);
 
     return {
       id: v.id,
       name: v.name,
       sku: v.sku,
       price,
-      discount_price: discountPrice,
       cost_price: costPrice,
       weight: v.weight ? Number(v.weight) : null,
       quantity,

@@ -4,6 +4,7 @@ import {
   Column,
   CreateDateColumn,
   UpdateDateColumn,
+  DeleteDateColumn,
   Index,
 } from 'typeorm';
 
@@ -31,6 +32,9 @@ export class Coupon {
   @Column('decimal', { precision: 10, scale: 2, nullable: true })
   max_discount_amount: number;
 
+  @Column({ type: 'varchar', length: 50, nullable: true })
+  target_segment: string;
+
   @Column({ type: 'int', nullable: true })
   usage_limit: number;
 
@@ -54,4 +58,7 @@ export class Coupon {
 
   @UpdateDateColumn()
   updated_at: Date;
+
+  @DeleteDateColumn({ nullable: true })
+  deleted_at: Date;
 }

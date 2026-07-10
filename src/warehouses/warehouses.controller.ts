@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Body, Param, ParseIntPipe, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, ParseIntPipe, UseGuards } from '@nestjs/common';
 import { WarehousesService } from './warehouses.service';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -21,4 +21,7 @@ export class WarehousesController {
 
   @Patch(':id')
   update(@Param('id', ParseIntPipe) id: number, @Body() dto: any) { return this.service.update(id, dto); }
+
+  @Delete(':id')
+  remove(@Param('id', ParseIntPipe) id: number) { return this.service.remove(id); }
 }

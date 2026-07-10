@@ -47,6 +47,7 @@ import { TaxesModule } from './taxes/taxes.module';
 import { RefundsModule } from './refunds/refunds.module';
 import { CollectionsModule } from './collections/collections.module';
 import { LocationModule } from './location/location.module';
+import { PromoBannersModule } from './promo-banners/promo-banners.module';
 
 @Module({
   imports: [
@@ -138,6 +139,7 @@ import { LocationModule } from './location/location.module';
     RefundsModule,
     CollectionsModule,
     LocationModule,
+    PromoBannersModule,
   ],
   providers: [
     // Global JWT Auth Guard — applies to ALL routes, use @Public() to skip

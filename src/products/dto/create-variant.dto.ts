@@ -35,12 +35,6 @@ export class CreateVariantDto {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
-  discount_price?: number;
-
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 })
-  @Min(0)
   cost_price?: number;
 
   @IsOptional()

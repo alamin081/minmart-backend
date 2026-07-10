@@ -1,5 +1,6 @@
 import { DataSource } from 'typeorm';
 import * as dotenv from 'dotenv';
+import { resolve } from 'path';
 
 // Load environment variables
 dotenv.config();
@@ -19,8 +20,9 @@ export default new DataSource({
   password: process.env.DB_PASSWORD || 'alamin',
   database: process.env.DB_DATABASE || 'MIN_MART',
   synchronize: false, // NEVER synchronize via CLI
-  entities: [__dirname + '/**/*.entity.{ts,js}'],
-  migrations: [__dirname + '/migrations/**/*.{ts,js}'],
+  entities: [resolve('src/**/*.entity.{ts,js}')],
+  migrations: [resolve('src/migrations/**/*.{ts,js}')],
   migrationsTableName: 'typeorm_migrations',
   logging: true,
 });
+

@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { OnEvent } from '@nestjs/event-emitter';
 import { Cart } from './entities/cart.entity';
 import { CartItem } from './entities/cart-item.entity';
 import { Product } from '../products/entities/product.entity';
@@ -10,6 +11,8 @@ import { UpdateCartItemDto } from './dto/update-cart-item.dto';
 
 @Injectable()
 export class CartService {
+  private readonly logger = new Logger(CartService.name);
+
   constructor(
     @InjectRepository(Cart)
     private readonly cartRepo: Repository<Cart>,
@@ -22,7 +25,8 @@ export class CartService {
   ) {}
 
   /**
-   * Get or create cart for user
+   * Get or create cart for user.
+   * Filters out items whose product has been soft-deleted (product relation loads as null).
    */
   async getCart(userId: number): Promise<Cart> {
     let cart = await this.cartRepo.findOne({
@@ -38,6 +42,28 @@ export class CartService {
     if (!cart) {
       cart = this.cartRepo.create({ user: { id: userId } as any, items: [] });
       cart = await this.cartRepo.save(cart);
+    }
+
+    // Guard: filter out items where product is null (soft-deleted product)
+    if (cart.items && cart.items.length > 0) {
+      const staleItems = cart.items.filter(
+        (item) => item.product === null || item.product === undefined,
+      );
+      const validItems = cart.items.filter(
+        (item) => item.product !== null && item.product !== undefined,
+      );
+
+      // Async cleanup: remove stale items from DB so they don't pile up
+      if (staleItems.length > 0) {
+        this.logger.warn(
+          `Cleaning up ${staleItems.length} cart item(s) with null product for user ${userId}`,
+        );
+        this.cartItemRepo.remove(staleItems).catch((err) => {
+          this.logger.error(`Failed to cleanup stale cart items: ${err.message}`);
+        });
+      }
+
+      cart.items = validItems;
     }
 
     return cart;
@@ -75,7 +101,7 @@ export class CartService {
     if (existingItem) {
       existingItem.quantity += dto.quantity || 1;
       // Refresh price from variant (in case it changed)
-      existingItem.unit_price = Number(variant.discount_price || variant.price);
+      existingItem.unit_price = Number(variant.price);
       await this.cartItemRepo.save(existingItem);
     } else {
       const newItem = this.cartItemRepo.create({
@@ -83,7 +109,7 @@ export class CartService {
         product,
         variant,
         quantity: dto.quantity || 1,
-        unit_price: Number(variant.discount_price || variant.price),
+        unit_price: Number(variant.price),
       });
       await this.cartItemRepo.save(newItem);
     }
@@ -130,6 +156,36 @@ export class CartService {
     const cart = await this.getCart(userId);
     if (cart.items.length > 0) {
       await this.cartItemRepo.remove(cart.items);
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // EVENT LISTENERS — Proactive cleanup on product deletion
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * When a product is soft-deleted, proactively remove all cart_items
+   * referencing it. This prevents stale items from accumulating and
+   * avoids null-product crashes when users load their carts.
+   */
+  @OnEvent('product.deleted')
+  async handleProductDeleted(payload: { productId: number }): Promise<void> {
+    try {
+      const result = await this.cartItemRepo
+        .createQueryBuilder()
+        .delete()
+        .where('product_id = :productId', { productId: payload.productId })
+        .execute();
+
+      if (result.affected && result.affected > 0) {
+        this.logger.warn(
+          `Removed ${result.affected} cart item(s) for deleted product ${payload.productId}`,
+        );
+      }
+    } catch (err) {
+      this.logger.error(
+        `Failed to cleanup cart items for product ${payload.productId}: ${err.message}`,
+      );
     }
   }
 }

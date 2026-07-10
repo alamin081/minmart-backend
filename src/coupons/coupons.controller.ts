@@ -59,4 +59,11 @@ export class CouponsController {
   remove(@Param('id', ParseIntPipe) id: number) {
     return this.couponsService.remove(id);
   }
+
+  @Patch(':id/restore')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  restore(@Param('id', ParseIntPipe) id: number) {
+    return this.couponsService.restore(id);
+  }
 }

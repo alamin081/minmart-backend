@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Collection } from './entities/collection.entity';
 import { CollectionProduct } from './entities/collection-product.entity';
@@ -26,6 +27,7 @@ export class CollectionsService {
     @InjectRepository(Product)
     private readonly productRepo: Repository<Product>,
     private readonly dataSource: DataSource,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -70,6 +72,11 @@ export class CollectionsService {
     Object.assign(collection, dto);
     await this.collectionRepo.save(collection);
 
+    // Emit deactivation event for promo banner consistency
+    if (dto.is_active === false) {
+      this.eventEmitter.emit('collection.deactivated', { collectionId: id });
+    }
+
     // Re-run rules if auto collection rules changed
     if (collection.type === 'auto' && dto.rules) {
       await this.refreshCollection(id);
@@ -82,6 +89,7 @@ export class CollectionsService {
     const collection = await this.collectionRepo.findOne({ where: { id } });
     if (!collection) throw new NotFoundException(`Collection ${id} not found`);
     await this.collectionRepo.delete(id);
+    this.eventEmitter.emit('collection.deactivated', { collectionId: id });
     this.logger.log(`Collection "${collection.name}" deleted`);
   }
 
@@ -441,7 +449,7 @@ export class CollectionsService {
       // Has discount filter
       if (filters.hasDiscount) {
         qb.andWhere(
-          'dv.discount_price IS NOT NULL AND dv.discount_price > 0 AND dv.discount_price < dv.price',
+          'dv.compare_at_price IS NOT NULL AND dv.compare_at_price > dv.price',
         );
       }
 

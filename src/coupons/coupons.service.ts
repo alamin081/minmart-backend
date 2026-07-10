@@ -7,6 +7,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Coupon } from './entities/coupon.entity';
 import { CouponUsage } from './entities/coupon-usage.entity';
+import { UserSegment } from '../users/entities/user-segment.entity';
 import { CreateCouponDto } from './dto/create-coupon.dto';
 import { ValidateCouponDto } from './dto/validate-coupon.dto';
 
@@ -17,6 +18,8 @@ export class CouponsService {
     private readonly couponRepo: Repository<Coupon>,
     @InjectRepository(CouponUsage)
     private readonly couponUsageRepo: Repository<CouponUsage>,
+    @InjectRepository(UserSegment)
+    private readonly segmentRepo: Repository<UserSegment>,
   ) {}
 
   async create(dto: CreateCouponDto): Promise<Coupon> {
@@ -50,8 +53,15 @@ export class CouponsService {
   }
 
   async remove(id: number): Promise<void> {
-    const result = await this.couponRepo.delete(id);
+    const coupon = await this.couponRepo.findOne({ where: { id } });
+    if (!coupon) throw new NotFoundException('Coupon not found');
+    await this.couponRepo.softRemove(coupon);
+  }
+
+  async restore(id: number): Promise<Coupon> {
+    const result = await this.couponRepo.restore(id);
     if (result.affected === 0) throw new NotFoundException('Coupon not found');
+    return this.findOne(id);
   }
 
   /**
@@ -92,6 +102,22 @@ export class CouponsService {
 
     if (userUsageCount >= coupon.per_user_limit) {
       throw new BadRequestException('You have already used this coupon');
+    }
+
+    // Check target segment eligibility
+    if (coupon.target_segment) {
+      const segment = await this.segmentRepo.findOne({
+        where: {
+          user: { id: userId },
+          segment_type: coupon.target_segment.toUpperCase().trim(),
+        },
+      });
+
+      if (!segment || !segment.verified_at) {
+        throw new BadRequestException(
+          `This coupon code is only valid for verified ${coupon.target_segment.toUpperCase().trim()} accounts.`,
+        );
+      }
     }
 
     // Calculate discount

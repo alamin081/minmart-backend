@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, IsNull, DataSource } from 'typeorm';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Category } from './entities/category.entity';
 import { Product } from '../products/entities/product.entity';
 import { CreateCategoryDto } from './dto/create-category.dto';
@@ -22,6 +23,7 @@ export class CategoriesService {
     @InjectRepository(Product)
     private readonly productRepository: Repository<Product>,
     private readonly dataSource: DataSource,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -106,6 +108,12 @@ export class CategoriesService {
     // Simple update — no path recalculation needed
     Object.assign(category, dto);
     await this.categoryRepository.save(category);
+
+    // Emit deactivation event for promo banner consistency
+    if (dto.is_active === false) {
+      this.eventEmitter.emit('category.deactivated', { categoryId: id });
+    }
+
     return this.findOneById(id);
   }
 
@@ -206,6 +214,9 @@ export class CategoriesService {
     }
 
     await this.categoryRepository.delete(id);
+
+    // Emit deactivation event so PromoBanner auto-deactivates linked banners
+    this.eventEmitter.emit('category.deactivated', { categoryId: id });
   }
 
   /**

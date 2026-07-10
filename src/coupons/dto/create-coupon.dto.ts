@@ -66,4 +66,9 @@ export class CreateCouponDto {
   @IsOptional()
   @IsBoolean()
   is_active?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  target_segment?: string;
 }

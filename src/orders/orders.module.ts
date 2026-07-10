@@ -10,6 +10,7 @@ import { Product } from '../products/entities/product.entity';
 import { ProductVariant } from '../products/entities/product-variant.entity';
 import { ProductImage } from '../product-images/entities/product-image.entity';
 import { InventoryModule } from '../inventory/inventory.module';
+import { CouponsModule } from '../coupons/coupons.module';
 
 @Module({
   imports: [
@@ -22,9 +23,11 @@ import { InventoryModule } from '../inventory/inventory.module';
       ProductImage,
     ]),
     InventoryModule,
+    CouponsModule,
   ],
   controllers: [OrdersController],
   providers: [OrdersService, InvoiceService],
   exports: [OrdersService, InvoiceService],
 })
 export class OrdersModule {}
+

@@ -21,6 +21,8 @@ import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { PaginatedResult } from '../common/interfaces/paginated-result.interface';
 import { VariantAttributeSnapshot } from './interfaces/order-item-snapshot.interface';
 
+import { CouponsService } from '../coupons/coupons.service';
+
 @Injectable()
 export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
@@ -40,6 +42,7 @@ export class OrdersService {
     private readonly imageRepo: Repository<ProductImage>,
     private readonly inventoryService: InventoryService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly couponsService: CouponsService,
     @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
@@ -100,8 +103,21 @@ export class OrdersService {
         reservedStockItems.push({ productId: item.product_id, quantity: item.quantity });
       }
 
+      // Calculate coupon discount if applicable
+      let couponDiscount = 0;
+      if (dto.coupon_code) {
+        const subtotal = totalAmount - totalDiscount;
+        const validation = await this.couponsService.validate(userId, {
+          code: dto.coupon_code,
+          order_amount: subtotal,
+        });
+        if (validation && validation.valid) {
+          couponDiscount = validation.discount_amount;
+        }
+      }
+
       const deliveryCharge = 0;
-      const finalAmount = totalAmount - totalDiscount + totalTax + deliveryCharge;
+      const finalAmount = totalAmount - totalDiscount - couponDiscount + totalTax + deliveryCharge;
       const orderNumber = this.generateOrderNumber();
 
       const orderData = queryRunner.manager.create(Order, {
@@ -109,7 +125,7 @@ export class OrdersService {
         user: { id: userId } as any,
         status: OrderStatus.PENDING,
         total_amount: totalAmount,
-        discount_amount: totalDiscount,
+        discount_amount: totalDiscount + couponDiscount,
         delivery_charge: deliveryCharge,
         final_amount: finalAmount,
         shipping_address: dto.shipping_address,
@@ -132,6 +148,13 @@ export class OrdersService {
       await queryRunner.manager.save(OrderStatusHistory, history);
 
       await queryRunner.commitTransaction();
+
+      // Record coupon usage outside transaction after commit succeeds
+      if (dto.coupon_code) {
+        await this.couponsService.recordUsage(dto.coupon_code, userId).catch((err) => {
+          this.logger.error(`Failed to record coupon usage for order ${orderNumber}: ${err.message}`);
+        });
+      }
 
       this.eventEmitter.emit('order.created', {
         orderId: savedOrder.id,
@@ -371,14 +394,13 @@ export class OrdersService {
     orderQuantity: number,
   ): Partial<OrderItem> {
     const price = Number(variant.price);
-    const discountPrice = variant.discount_price ? Number(variant.discount_price) : null;
     const compareAtPrice = variant.compare_at_price ? Number(variant.compare_at_price) : null;
 
-    // Effective unit price (discount_price takes priority)
-    const unitPrice = discountPrice || price;
+    // In the new pricing model, price IS the effective selling price
+    const unitPrice = price;
 
-    // Discount: difference between regular price and effective price per unit
-    const discountPerUnit = discountPrice ? (price - discountPrice) : 0;
+    // Discount: difference between compare_at_price (MRP) and selling price
+    const discountPerUnit = compareAtPrice && compareAtPrice > price ? (compareAtPrice - price) : 0;
     const discountApplied = discountPerUnit * orderQuantity;
 
     // Tax: placeholder (0) — plug in tax service later

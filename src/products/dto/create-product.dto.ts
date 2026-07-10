@@ -48,12 +48,6 @@ export class CreateProductDto {
   price?: number;
 
   @IsOptional()
-  @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 })
-  @Min(0)
-  discount_price?: number;
-
-  @IsOptional()
   @IsString()
   @MaxLength(100)
   sku?: string;

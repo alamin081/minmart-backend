@@ -32,9 +32,6 @@ export class ProductVariant {
   price: number;
 
   @Column('decimal', { precision: 10, scale: 2, nullable: true })
-  discount_price: number;
-
-  @Column('decimal', { precision: 10, scale: 2, nullable: true })
   cost_price: number;
 
   // ─── DEPRECATED: Use quantity + unit instead ───

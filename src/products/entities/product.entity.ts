@@ -202,10 +202,6 @@ export class Product {
     return this.defaultVariant?.price ? Number(this.defaultVariant.price) : null;
   }
 
-  get displayDiscountPrice(): number | null {
-    return this.defaultVariant?.discount_price ? Number(this.defaultVariant.discount_price) : null;
-  }
-
   get displaySKU(): string | null {
     return this.defaultVariant?.sku || null;
   }
