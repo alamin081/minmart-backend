@@ -156,9 +156,13 @@ export class CollectionsService {
   }
 
   async findBySlug(slug: string): Promise<Collection> {
+    const isId = /^\d+$/.test(slug);
+
     // First get the collection itself
     const collection = await this.collectionRepo.findOne({
-      where: { slug, is_active: true },
+      where: isId
+        ? { id: Number(slug), is_active: true }
+        : { slug, is_active: true },
     });
     if (!collection) throw new NotFoundException(`Collection "${slug}" not found`);
 

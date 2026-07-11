@@ -127,7 +127,8 @@ export class PromoBannersService {
 
     for (const field of updateFields) {
       if (dto[field] !== undefined) {
-        (banner as any)[field] = dto[field];
+        const val = dto[field];
+        (banner as any)[field] = val === '' ? null : val;
       }
     }
 
