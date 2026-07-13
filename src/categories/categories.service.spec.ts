@@ -10,7 +10,14 @@ describe('CategoriesService', () => {
 
   beforeEach(() => {
     // Create service with null repositories (we only test pure methods)
-    service = new CategoriesService(null as any, null as any, null as any, null as any);
+    service = new CategoriesService(
+      null as any,
+      null as any,
+      null as any,
+      null as any,
+      null as any,
+      null as any,
+    );
   });
 
   // ═══════════════════════════════════════════════════════════════

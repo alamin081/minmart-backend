@@ -70,9 +70,7 @@ export class CreateVariantDto {
   @MaxLength(100)
   barcode?: string;
 
-  @IsOptional()
-  @IsBoolean()
-  is_default?: boolean;
+
 
   @IsOptional()
   @IsBoolean()

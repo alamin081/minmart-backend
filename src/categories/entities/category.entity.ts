@@ -7,6 +7,7 @@ import {
   JoinColumn,
   CreateDateColumn,
   UpdateDateColumn,
+  DeleteDateColumn,
   Index,
 } from 'typeorm';
 import { Product } from '../../products/entities/product.entity';
@@ -28,9 +29,6 @@ export class Category {
 
   @Column({ type: 'text', nullable: true })
   description: string;
-
-  @Column({ type: 'varchar', length: 500, nullable: true })
-  image_url: string;
 
   @Column({ type: 'boolean', default: true })
   is_active: boolean;
@@ -80,10 +78,6 @@ export class Category {
   /** Icon URL or icon name (e.g., Lucide icon: "apple", or URL) */
   @Column({ type: 'varchar', length: 255, nullable: true })
   icon: string;
-
-  /** Category banner image URL */
-  @Column({ type: 'varchar', length: 500, nullable: true })
-  banner_image: string;
 
   /** Hex color for UI theming (e.g., "#4CAF50") */
   @Column({ type: 'varchar', length: 20, nullable: true })
@@ -136,11 +130,17 @@ export class Category {
   @OneToMany(() => Product, (product) => product.category)
   products: Product[];
 
+  @OneToMany('CategoryImage', 'category', { cascade: true })
+  images: any[];
+
   @CreateDateColumn()
   created_at: Date;
 
   @UpdateDateColumn()
   updated_at: Date;
+
+  @DeleteDateColumn({ name: 'deleted_at', nullable: true })
+  deletedAt: Date;
 
   // ═══════════════════════════════════════════════════════════════
   // HELPER METHODS

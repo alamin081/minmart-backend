@@ -33,14 +33,8 @@ export class Product {
   @Column({ type: 'text', nullable: true })
   description: string;
 
-  // ─── Default Variant (single source of truth for pricing) ──────
-  // Replaces the deprecated product-level price/sku/weight fields.
-  // All pricing, SKU, and weight data lives on ProductVariant.
-
-  @Index()
-  @ManyToOne(() => ProductVariant, { nullable: true, eager: true, onDelete: 'SET NULL' })
-  @JoinColumn({ name: 'default_variant_id' })
-  defaultVariant: ProductVariant;
+  // ─── Pricing lives entirely on ProductVariant ──────────────────
+  // Product is master info only. No default variant reference.
 
   // ─── Master Product Fields ──────────────────────────────────────
 
@@ -195,22 +189,5 @@ export class Product {
   @OneToMany(() => ProductTag, (tag) => tag.product, { cascade: true })
   tags: ProductTag[];
 
-  // ─── Convenience Getters ────────────────────────────────────────
-  // These provide backward-compatible access to pricing via the default variant.
 
-  get displayPrice(): number | null {
-    return this.defaultVariant?.price ? Number(this.defaultVariant.price) : null;
-  }
-
-  get displaySKU(): string | null {
-    return this.defaultVariant?.sku || null;
-  }
-
-  get displayWeight(): number | null {
-    return this.defaultVariant?.weight ? Number(this.defaultVariant.weight) : null;
-  }
-
-  get displayCostPrice(): number | null {
-    return this.defaultVariant?.cost_price ? Number(this.defaultVariant.cost_price) : null;
-  }
 }

@@ -150,7 +150,7 @@ export class SearchService implements OnModuleInit {
       .leftJoinAndSelect('p.category', 'category')
       .leftJoinAndSelect('p.brand', 'brand')
       .leftJoinAndSelect('p.images', 'images')
-      .leftJoinAndSelect('p.defaultVariant', 'dv')
+      .leftJoinAndSelect('p.variants', 'variants')
       .leftJoinAndSelect('p.tags', 'tags')
       .where('p.status = :status', { status: 'ACTIVE' });
 
@@ -188,10 +188,16 @@ export class SearchService implements OnModuleInit {
     }
 
     if (minPrice !== undefined) {
-      qb.andWhere('dv.price >= :minPrice', { minPrice });
+      qb.andWhere(
+        'EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = p.id AND pv.price >= :minPrice)',
+        { minPrice },
+      );
     }
     if (maxPrice !== undefined) {
-      qb.andWhere('dv.price <= :maxPrice', { maxPrice });
+      qb.andWhere(
+        'EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = p.id AND pv.price <= :maxPrice)',
+        { maxPrice },
+      );
     }
 
     if (inStock) {
@@ -208,10 +214,12 @@ export class SearchService implements OnModuleInit {
 
     switch (sort) {
       case 'price_asc':
-        qb.orderBy('dv.price', 'ASC', 'NULLS LAST');
+        qb.addSelect('(SELECT MIN(pv.price) FROM product_variants pv WHERE pv.product_id = p.id)', 'min_price_sort');
+        qb.orderBy('min_price_sort', 'ASC', 'NULLS LAST');
         break;
       case 'price_desc':
-        qb.orderBy('dv.price', 'DESC', 'NULLS LAST');
+        qb.addSelect('(SELECT MIN(pv.price) FROM product_variants pv WHERE pv.product_id = p.id)', 'min_price_sort');
+        qb.orderBy('min_price_sort', 'DESC', 'NULLS LAST');
         break;
       case 'newest':
         qb.orderBy('p.created_at', 'DESC');
@@ -403,7 +411,6 @@ export class SearchService implements OnModuleInit {
       .leftJoinAndSelect('p.brand', 'brand')
       .leftJoinAndSelect('p.images', 'images')
       .leftJoinAndSelect('p.variants', 'variants')
-      .leftJoinAndSelect('p.defaultVariant', 'dv')
       .leftJoinAndSelect('p.tags', 'tags')
       .where('p.status = :status', { status: 'ACTIVE' });
 
@@ -426,16 +433,26 @@ export class SearchService implements OnModuleInit {
       qb.andWhere('p.brand_id = :bid', { bid: params.brandId });
     }
     if (params.minPrice !== undefined) {
-      qb.andWhere('dv.price >= :minPrice', { minPrice: params.minPrice });
+      qb.andWhere(
+        'EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = p.id AND pv.price >= :minPrice)',
+        { minPrice: params.minPrice },
+      );
     }
     if (params.maxPrice !== undefined) {
-      qb.andWhere('dv.price <= :maxPrice', { maxPrice: params.maxPrice });
+      qb.andWhere(
+        'EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = p.id AND pv.price <= :maxPrice)',
+        { maxPrice: params.maxPrice },
+      );
     }
 
     // Sorting
     switch (params.sortBy) {
-      case 'price_asc': qb.orderBy('dv.price', 'ASC', 'NULLS LAST'); break;
-      case 'price_desc': qb.orderBy('dv.price', 'DESC', 'NULLS LAST'); break;
+      case 'price_asc':
+        qb.addSelect('(SELECT MIN(pv.price) FROM product_variants pv WHERE pv.product_id = p.id)', 'min_price_sort');
+        qb.orderBy('min_price_sort', 'ASC', 'NULLS LAST'); break;
+      case 'price_desc':
+        qb.addSelect('(SELECT MIN(pv.price) FROM product_variants pv WHERE pv.product_id = p.id)', 'min_price_sort');
+        qb.orderBy('min_price_sort', 'DESC', 'NULLS LAST'); break;
       case 'newest': qb.orderBy('p.created_at', 'DESC'); break;
       case 'rating':
       default: qb.orderBy('p.average_rating', 'DESC').addOrderBy('p.total_reviews', 'DESC'); break;
@@ -617,9 +634,9 @@ export class SearchService implements OnModuleInit {
 
       // Get price range
       const priceRange = await this.dataSource.query(
-        `SELECT MIN(dv.price)::numeric as min, MAX(dv.price)::numeric as max
+        `SELECT MIN(pv.price)::numeric as min, MAX(pv.price)::numeric as max
          FROM products p
-         JOIN product_variants dv ON p.default_variant_id = dv.id
+         JOIN product_variants pv ON pv.product_id = p.id
          WHERE p.status = 'ACTIVE'
            AND p.search_vector @@ to_tsquery('english', $1)`,
         [tsQuery],

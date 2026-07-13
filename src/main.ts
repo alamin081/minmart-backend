@@ -37,6 +37,13 @@ async function bootstrap() {
   }));
 
   // Global validation pipe
+  app.use((req, res, next) => {
+  if (req.path.includes('restock')) {
+    console.log('--- INCOMING RESTOCK REQUEST ---');
+    console.log('Body:', req.body);
+  }
+  next();
+});
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,

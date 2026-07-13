@@ -65,8 +65,7 @@ export class ProductVariant {
   @Column({ type: 'boolean', default: true })
   is_active: boolean;
 
-  @Column({ type: 'boolean', default: false })
-  is_default: boolean;
+
 
   @Column({ type: 'int', default: 0 })
   sort_order: number;

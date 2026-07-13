@@ -55,7 +55,7 @@ export class OrdersService {
     await queryRunner.connect();
     await queryRunner.startTransaction();
 
-    let reservedStockItems: { productId: number; quantity: number }[] = [];
+    let reservedStockItems: { variantId: number; quantity: number }[] = [];
 
     try {
       let totalAmount = 0;
@@ -99,8 +99,12 @@ export class OrdersService {
 
       // 2. Reserve stock for all items
       for (const item of dto.items) {
-        await this.inventoryService.reserveStock(item.product_id, item.quantity);
-        reservedStockItems.push({ productId: item.product_id, quantity: item.quantity });
+        await this.inventoryService.reserveVariantStock({
+          variantId: item.variant_id,
+          quantity: item.quantity,
+          referenceType: 'order',
+        });
+        reservedStockItems.push({ variantId: item.variant_id, quantity: item.quantity });
       }
 
       // Calculate coupon discount if applicable
@@ -170,9 +174,13 @@ export class OrdersService {
       await queryRunner.rollbackTransaction();
       for (const item of reservedStockItems) {
         try {
-          await this.inventoryService.releaseStock(item.productId, item.quantity);
+          await this.inventoryService.releaseVariantStock({
+            variantId: item.variantId,
+            quantity: item.quantity,
+            referenceType: 'order',
+          });
         } catch (compensationError) {
-          this.logger.error(`Failed to compensate stock for product ${item.productId}: ${compensationError.message}`);
+          this.logger.error(`Failed to compensate stock for variant ${item.variantId}: ${compensationError.message}`);
         }
       }
       throw error;
@@ -213,10 +221,14 @@ export class OrdersService {
 
     if (dto.status === OrderStatus.DELIVERED) {
       for (const item of order.items) {
-        await this.inventoryService.confirmStockDeduction(
-          item.product?.id,
-          item.quantity,
-        );
+        if (item.variant?.id) {
+          await this.inventoryService.confirmVariantStock({
+            variantId: item.variant.id,
+            quantity: item.quantity,
+            referenceType: 'order',
+            referenceId: order.id,
+          });
+        }
       }
     }
 
@@ -238,7 +250,7 @@ export class OrdersService {
     await queryRunner.connect();
     await queryRunner.startTransaction();
 
-    let stockReleasedItems: { productId: number; quantity: number }[] = [];
+    let stockReleasedItems: { variantId: number; quantity: number }[] = [];
 
     try {
       const order = await queryRunner.manager.findOne(Order, {
@@ -272,9 +284,14 @@ export class OrdersService {
       await queryRunner.commitTransaction();
 
       for (const item of order.items) {
-        if (item.product?.id) {
-          await this.inventoryService.releaseStock(item.product.id, item.quantity);
-          stockReleasedItems.push({ productId: item.product.id, quantity: item.quantity });
+        if (item.variant?.id) {
+          await this.inventoryService.releaseVariantStock({
+            variantId: item.variant.id,
+            quantity: item.quantity,
+            referenceType: 'order',
+            referenceId: order.id,
+          });
+          stockReleasedItems.push({ variantId: item.variant.id, quantity: item.quantity });
         }
       }
 
@@ -288,9 +305,14 @@ export class OrdersService {
       await queryRunner.rollbackTransaction();
       for (const item of stockReleasedItems) {
         try {
-          await this.inventoryService.reserveStock(item.productId, item.quantity);
+          await this.inventoryService.reserveVariantStock({
+            variantId: item.variantId,
+            quantity: item.quantity,
+            referenceType: 'order',
+            referenceId: orderId,
+          });
         } catch (compensationError) {
-          this.logger.error(`Failed to re-reserve stock for product ${item.productId} on cancel rollback: ${compensationError.message}`);
+          this.logger.error(`Failed to re-reserve stock for variant ${item.variantId} on cancel rollback: ${compensationError.message}`);
         }
       }
       throw error;

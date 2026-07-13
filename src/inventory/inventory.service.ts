@@ -14,7 +14,6 @@ import { InventoryBatch } from './entities/inventory-batch.entity';
 import { ProductVariant } from '../products/entities/product-variant.entity';
 import { Product } from '../products/entities/product.entity';
 import {
-  CreateInventoryDto,
   RestockDto,
   ReserveStockDto,
   ConfirmStockDto,
@@ -56,18 +55,18 @@ export class InventoryService {
     try {
       // Validate variant exists
       const variant = await queryRunner.manager.findOne(ProductVariant, {
-        where: { id: dto.variant_id },
+        where: { id: dto.variantId },
         relations: ['product'],
       });
-      if (!variant) throw new NotFoundException(`Variant ID ${dto.variant_id} not found`);
+      if (!variant) throw new NotFoundException(`Variant ID ${dto.variantId} not found`);
 
       // Lock the row (or create if not exists)
       let stock = await queryRunner.manager
         .createQueryBuilder(WarehouseStock, 'ws')
         .setLock('pessimistic_write')
         .where('ws.variant_id = :vid AND ws.warehouse_id = :wid', {
-          vid: dto.variant_id,
-          wid: dto.warehouse_id,
+          vid: dto.variantId,
+          wid: dto.warehouseId,
         })
         .getOne();
 
@@ -77,8 +76,8 @@ export class InventoryService {
       if (!stock) {
         // Create new warehouse stock entry
         stock = queryRunner.manager.create(WarehouseStock, {
-          variant: { id: dto.variant_id } as any,
-          warehouse: { id: dto.warehouse_id } as any,
+          variant: { id: dto.variantId } as any,
+          warehouse: { id: dto.warehouseId } as any,
           product: variant.product ? { id: variant.product.id } as any : undefined,
           stock: dto.quantity,
           reserved_stock: 0,
@@ -92,28 +91,44 @@ export class InventoryService {
 
       const saved = await queryRunner.manager.save(WarehouseStock, stock);
 
+      // Create batch if batch data is provided
+      if (dto.batchNumber) {
+        const batch = queryRunner.manager.create(InventoryBatch, {
+          variant: { id: dto.variantId } as any,
+          warehouse: { id: dto.warehouseId } as any,
+          supplier: dto.supplierId ? { id: dto.supplierId } as any : undefined,
+          batch_number: dto.batchNumber,
+          quantity_received: dto.quantity,
+          quantity_remaining: dto.quantity,
+          manufacturing_date: dto.manufacturingDate ? new Date(dto.manufacturingDate) : undefined,
+          expiry_date: dto.expiryDate ? new Date(dto.expiryDate) : undefined,
+          status: 'ACTIVE',
+        });
+        await queryRunner.manager.save(InventoryBatch, batch);
+      }
+
       // Audit log
       await this.logMovement(queryRunner, {
-        variant_id: dto.variant_id,
-        warehouse_id: dto.warehouse_id,
+        variant_id: dto.variantId,
+        warehouse_id: dto.warehouseId,
         type: 'RESTOCK',
         quantity: dto.quantity,
         stock_before: stockBefore,
         stock_after: saved.stock,
         reserved_before: reservedBefore,
         reserved_after: saved.reserved_stock,
-        reference_type: dto.reference_type,
-        reference_id: dto.reference_id,
+        reference_type: dto.referenceType,
+        reference_id: dto.referenceId,
         notes: dto.notes,
         user_id: userId,
       });
 
       await queryRunner.commitTransaction();
 
-      this.logger.log(`Restocked variant ${dto.variant_id} in warehouse ${dto.warehouse_id}: +${dto.quantity}`);
+      this.logger.log(`Restocked variant ${dto.variantId} in warehouse ${dto.warehouseId}: +${dto.quantity}`);
       this.eventEmitter.emit('inventory.restocked', {
-        variantId: dto.variant_id,
-        warehouseId: dto.warehouse_id,
+        variantId: dto.variantId,
+        warehouseId: dto.warehouseId,
         quantity: dto.quantity,
       });
 
@@ -140,11 +155,11 @@ export class InventoryService {
       const qb = queryRunner.manager
         .createQueryBuilder(WarehouseStock, 'ws')
         .setLock('pessimistic_write')
-        .where('ws.variant_id = :vid', { vid: dto.variant_id })
+        .where('ws.variant_id = :vid', { vid: dto.variantId })
         .andWhere('(ws.stock - ws.reserved_stock) >= :qty', { qty: dto.quantity });
 
-      if (dto.warehouse_id) {
-        qb.andWhere('ws.warehouse_id = :wid', { wid: dto.warehouse_id });
+      if (dto.warehouseId) {
+        qb.andWhere('ws.warehouse_id = :wid', { wid: dto.warehouseId });
       }
 
       // Order by available stock descending — pick warehouse with most stock
@@ -154,7 +169,7 @@ export class InventoryService {
 
       if (!stock) {
         throw new BadRequestException(
-          `Insufficient stock for variant ${dto.variant_id}. Requested: ${dto.quantity}`,
+          `Insufficient stock for variant ${dto.variantId}. Requested: ${dto.quantity}`,
         );
       }
 
@@ -166,7 +181,7 @@ export class InventoryService {
 
       // Audit log
       await this.logMovement(queryRunner, {
-        variant_id: dto.variant_id,
+        variant_id: dto.variantId,
         warehouse_id: stock.warehouse?.id ?? null,
         type: 'RESERVE',
         quantity: dto.quantity,
@@ -174,8 +189,8 @@ export class InventoryService {
         stock_after: stock.stock,
         reserved_before: reservedBefore,
         reserved_after: stock.reserved_stock,
-        reference_type: dto.reference_type,
-        reference_id: dto.reference_id,
+        reference_type: dto.referenceType,
+        reference_id: dto.referenceId,
         notes: undefined,
         user_id: userId,
       });
@@ -186,14 +201,14 @@ export class InventoryService {
       const available = stock.stock - stock.reserved_stock;
       if (available <= stock.low_stock_threshold) {
         this.eventEmitter.emit('inventory.low_stock', {
-          variantId: dto.variant_id,
+          variantId: dto.variantId,
           warehouseId: stock.warehouse?.id,
           currentStock: available,
           threshold: stock.low_stock_threshold,
         });
       }
 
-      this.logger.log(`Reserved ${dto.quantity} of variant ${dto.variant_id}`);
+      this.logger.log(`Reserved ${dto.quantity} of variant ${dto.variantId}`);
     } catch (error) {
       await queryRunner.rollbackTransaction();
       throw error;
@@ -215,18 +230,18 @@ export class InventoryService {
       const qb = queryRunner.manager
         .createQueryBuilder(WarehouseStock, 'ws')
         .setLock('pessimistic_write')
-        .where('ws.variant_id = :vid', { vid: dto.variant_id })
+        .where('ws.variant_id = :vid', { vid: dto.variantId })
         .andWhere('ws.reserved_stock >= :qty', { qty: dto.quantity });
 
-      if (dto.warehouse_id) {
-        qb.andWhere('ws.warehouse_id = :wid', { wid: dto.warehouse_id });
+      if (dto.warehouseId) {
+        qb.andWhere('ws.warehouse_id = :wid', { wid: dto.warehouseId });
       }
 
       const stock = await qb.getOne();
 
       if (!stock) {
         throw new BadRequestException(
-          `Cannot confirm deduction for variant ${dto.variant_id}: insufficient reserved stock`,
+          `Cannot confirm deduction for variant ${dto.variantId}: insufficient reserved stock`,
         );
       }
 
@@ -240,7 +255,7 @@ export class InventoryService {
       await queryRunner.manager.save(WarehouseStock, stock);
 
       await this.logMovement(queryRunner, {
-        variant_id: dto.variant_id,
+        variant_id: dto.variantId,
         warehouse_id: stock.warehouse?.id ?? null,
         type: 'CONFIRM',
         quantity: dto.quantity,
@@ -248,8 +263,8 @@ export class InventoryService {
         stock_after: stock.stock,
         reserved_before: reservedBefore,
         reserved_after: stock.reserved_stock,
-        reference_type: dto.reference_type,
-        reference_id: dto.reference_id,
+        reference_type: dto.referenceType,
+        reference_id: dto.referenceId,
         notes: undefined,
         user_id: userId,
       });
@@ -257,7 +272,7 @@ export class InventoryService {
       await queryRunner.commitTransaction();
 
       this.eventEmitter.emit('inventory.updated', {
-        variantId: dto.variant_id,
+        variantId: dto.variantId,
         action: 'confirmed',
         quantity: dto.quantity,
       });
@@ -282,16 +297,16 @@ export class InventoryService {
       const qb = queryRunner.manager
         .createQueryBuilder(WarehouseStock, 'ws')
         .setLock('pessimistic_write')
-        .where('ws.variant_id = :vid', { vid: dto.variant_id });
+        .where('ws.variant_id = :vid', { vid: dto.variantId });
 
-      if (dto.warehouse_id) {
-        qb.andWhere('ws.warehouse_id = :wid', { wid: dto.warehouse_id });
+      if (dto.warehouseId) {
+        qb.andWhere('ws.warehouse_id = :wid', { wid: dto.warehouseId });
       }
 
       const stock = await qb.getOne();
 
       if (!stock) {
-        this.logger.warn(`No stock row found for variant ${dto.variant_id} during release — skipping`);
+        this.logger.warn(`No stock row found for variant ${dto.variantId} during release — skipping`);
         await queryRunner.commitTransaction();
         return;
       }
@@ -303,7 +318,7 @@ export class InventoryService {
       await queryRunner.manager.save(WarehouseStock, stock);
 
       await this.logMovement(queryRunner, {
-        variant_id: dto.variant_id,
+        variant_id: dto.variantId,
         warehouse_id: stock.warehouse?.id ?? null,
         type: 'RELEASE',
         quantity: dto.quantity,
@@ -311,8 +326,8 @@ export class InventoryService {
         stock_after: stock.stock,
         reserved_before: reservedBefore,
         reserved_after: stock.reserved_stock,
-        reference_type: dto.reference_type,
-        reference_id: dto.reference_id,
+        reference_type: dto.referenceType,
+        reference_id: dto.referenceId,
         notes: undefined,
         user_id: userId,
       });
@@ -320,7 +335,7 @@ export class InventoryService {
       await queryRunner.commitTransaction();
 
       this.eventEmitter.emit('inventory.updated', {
-        variantId: dto.variant_id,
+        variantId: dto.variantId,
         action: 'released',
         quantity: dto.quantity,
       });
@@ -380,82 +395,7 @@ export class InventoryService {
     });
   }
 
-  // ═══════════════════════════════════════════════════════════════
-  // BACKWARD COMPAT — Legacy product-level methods
-  // Orders service calls these with (productId, quantity)
-  // ═══════════════════════════════════════════════════════════════
 
-  /**
-   * @deprecated Use reserveVariantStock() instead.
-   * Kept for backward compat with OrdersService.
-   */
-  async reserveStock(productId: number, quantity: number): Promise<void> {
-    const defaultVariant = await this.findDefaultVariant(productId);
-    if (!defaultVariant) {
-      throw new BadRequestException(`No variant found for product ${productId}`);
-    }
-    await this.reserveVariantStock({
-      variant_id: defaultVariant.id,
-      quantity,
-      reference_type: 'order',
-    });
-  }
-
-  /**
-   * @deprecated Use releaseVariantStock() instead.
-   */
-  async releaseStock(productId: number, quantity: number): Promise<void> {
-    const defaultVariant = await this.findDefaultVariant(productId);
-    if (!defaultVariant) {
-      this.logger.warn(`No variant for product ${productId} during release — skipping`);
-      return;
-    }
-    await this.releaseVariantStock({
-      variant_id: defaultVariant.id,
-      quantity,
-      reference_type: 'order',
-    });
-  }
-
-  /**
-   * @deprecated Use confirmVariantStock() instead.
-   */
-  async confirmStockDeduction(productId: number, quantity: number): Promise<void> {
-    const defaultVariant = await this.findDefaultVariant(productId);
-    if (!defaultVariant) {
-      this.logger.warn(`No variant for product ${productId} during confirm — skipping`);
-      return;
-    }
-    await this.confirmVariantStock({
-      variant_id: defaultVariant.id,
-      quantity,
-      reference_type: 'order',
-    });
-  }
-
-  /**
-   * @deprecated Legacy create — wraps restock for backward compat
-   */
-  async create(dto: CreateInventoryDto): Promise<WarehouseStock> {
-    const product = await this.productRepo.findOne({
-      where: { id: dto.product_id },
-      relations: ['variants'],
-    });
-    if (!product) throw new NotFoundException('Product not found');
-
-    const defaultVariant = product.variants?.find(v => v.is_default) || product.variants?.[0];
-    if (!defaultVariant) {
-      throw new BadRequestException('Product has no variants — cannot create inventory');
-    }
-
-    // Use warehouse 1 as default if none specified
-    return this.restock({
-      variant_id: defaultVariant.id,
-      warehouse_id: dto.store_id || 1,
-      quantity: dto.stock,
-      notes: 'Legacy inventory creation',
-    });
-  }
 
   async findByProduct(productId: number): Promise<WarehouseStock[]> {
     return this.stockRepo.find({
@@ -469,7 +409,7 @@ export class InventoryService {
     if (!stock) throw new NotFoundException('Inventory not found');
 
     if (dto.stock !== undefined) stock.stock = dto.stock;
-    if (dto.reserved_stock !== undefined) stock.reserved_stock = dto.reserved_stock;
+    if (dto.reservedStock !== undefined) stock.reserved_stock = dto.reservedStock;
     stock.status = this.computeStatus(stock.stock, stock.reserved_stock, stock.low_stock_threshold);
 
     return this.stockRepo.save(stock);
@@ -679,23 +619,23 @@ export class InventoryService {
       
       return {
         id: row.stock_id || null,
-        variant_id: row.variant_id,
-        warehouse_id: row.warehouse_id || 1, // Default to warehouse 1 (KURIL) if not stocked yet
-        product_id: row.product_id,
+        variantId: row.variant_id,
+        warehouseId: row.warehouse_id || 1, // Default to warehouse 1 (KURIL) if not stocked yet
+        productId: row.product_id,
         stock: row.stock !== null ? parseInt(row.stock) : 0,
-        reserved_stock: row.reserved_stock !== null ? parseInt(row.reserved_stock) : 0,
-        low_stock_threshold: row.low_stock_threshold !== null ? parseInt(row.low_stock_threshold) : 10,
+        reservedStock: row.reserved_stock !== null ? parseInt(row.reserved_stock) : 0,
+        lowStockThreshold: row.low_stock_threshold !== null ? parseInt(row.low_stock_threshold) : 10,
         status: row.status || 'OUT_OF_STOCK',
         version: row.version !== null ? parseInt(row.version) : 1,
-        created_at: row.created_at || null,
-        updated_at: row.updated_at || null,
+        createdAt: row.created_at || null,
+        updatedAt: row.updated_at || null,
         lastMovementAt: null,
         variant: {
           id: row.variant_id,
           name: row.variant_name,
           quantity: row.variant_quantity,
           unit: row.variant_unit,
-          unit_display: row.variant_name || `${row.variant_quantity || ''} ${(row.variant_unit || '').toUpperCase()}`.trim(),
+          unitDisplay: row.variant_name || `${row.variant_quantity || ''} ${(row.variant_unit || '').toUpperCase()}`.trim(),
           sku: row.variant_sku,
           price: row.variant_price,
           product: {
@@ -801,23 +741,23 @@ export class InventoryService {
       
       return {
         id: row.stock_id || null,
-        variant_id: row.variant_id,
-        warehouse_id: row.warehouse_id || 1, // Default to warehouse 1 (KURIL) if not stocked yet
-        product_id: row.product_id,
+        variantId: row.variant_id,
+        warehouseId: row.warehouse_id || 1,
+        productId: row.product_id,
         stock: row.stock !== null ? parseInt(row.stock) : 0,
-        reserved_stock: row.reserved_stock !== null ? parseInt(row.reserved_stock) : 0,
-        low_stock_threshold: row.low_stock_threshold !== null ? parseInt(row.low_stock_threshold) : 10,
+        reservedStock: row.reserved_stock !== null ? parseInt(row.reserved_stock) : 0,
+        lowStockThreshold: row.low_stock_threshold !== null ? parseInt(row.low_stock_threshold) : 10,
         status: row.status || 'OUT_OF_STOCK',
         version: row.version !== null ? parseInt(row.version) : 1,
-        created_at: row.created_at || null,
-        updated_at: row.updated_at || null,
+        createdAt: row.created_at || null,
+        updatedAt: row.updated_at || null,
         lastMovementAt: null,
         variant: {
           id: row.variant_id,
           name: row.variant_name,
           quantity: row.variant_quantity,
           unit: row.variant_unit,
-          unit_display: row.variant_name || `${row.variant_quantity || ''} ${(row.variant_unit || '').toUpperCase()}`.trim(),
+          unitDisplay: row.variant_name || `${row.variant_quantity || ''} ${(row.variant_unit || '').toUpperCase()}`.trim(),
           sku: row.variant_sku,
           price: row.variant_price,
           product: {
@@ -1232,19 +1172,7 @@ export class InventoryService {
     return 'IN_STOCK';
   }
 
-  private async findDefaultVariant(productId: number): Promise<ProductVariant | null> {
-    // Try default variant first, then fallback to first variant
-    let variant = await this.variantRepo.findOne({
-      where: { product: { id: productId }, is_default: true },
-    });
-    if (!variant) {
-      variant = await this.variantRepo.findOne({
-        where: { product: { id: productId } },
-        order: { sort_order: 'ASC' },
-      });
-    }
-    return variant;
-  }
+
 
   private async logMovement(
     queryRunner: any,

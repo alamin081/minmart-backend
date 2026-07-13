@@ -46,12 +46,8 @@ export class ProductsService {
   // ═══════════════════════════════════════════════════════════════
 
   /**
-   * DUAL-MODE CREATE:
-   * - Without `variants[]`: Simple product → auto-creates default variant
-   * - With `variants[]`: Multi-variant product
-   *
-   * Product has NO price/sku columns — all pricing lives on variants.
-   * product.defaultVariant points to the "primary" variant.
+   * Create product with explicit variants.
+   * Product is master info only — all pricing lives on variants.
    */
   async create(dto: CreateProductDto): Promise<any> {
     const queryRunner = this.dataSource.createQueryRunner();
@@ -105,20 +101,9 @@ export class ProductsService {
       const product = queryRunner.manager.create(Product, productData);
       const savedProduct = await queryRunner.manager.save(Product, product);
 
-      let defaultVariant: ProductVariant;
-
-      // 2. Handle variants
-      if (!dto.variants || dto.variants.length === 0) {
-        // LEGACY MODE: Auto-create default variant from product-level fields
-        if (!dto.price && dto.price !== 0) {
-          throw new BadRequestException('Either provide variants[] or product-level price/sku');
-        }
-        defaultVariant = await this.createDefaultVariant(queryRunner, savedProduct, dto);
-        this.logger.log(`Simple product "${dto.name}" created with default variant`);
-      } else {
-        // VARIANT-FIRST MODE: Create all variants
+      // 2. Handle variants (product may have zero variants)
+      if (dto.variants && dto.variants.length > 0) {
         await this.validateVariants(dto.variants);
-        let defaultVariantDto: CreateVariantDto | null = null;
 
         for (let i = 0; i < dto.variants.length; i++) {
           const vDto = dto.variants[i];
@@ -126,9 +111,6 @@ export class ProductsService {
           // Validate unit-quantity consistency
           this.validateUnitQuantity(vDto);
           this.validateVariantPricing(vDto);
-
-          const isDefault = vDto.is_default ?? (i === 0);
-          if (isDefault && !defaultVariantDto) defaultVariantDto = vDto;
 
           const variant = queryRunner.manager.create(ProductVariant, {
             product: savedProduct,
@@ -142,15 +124,9 @@ export class ProductsService {
             unit: vDto.unit,
             compare_at_price: vDto.compare_at_price,
             is_active: vDto.is_active ?? true,
-            is_default: isDefault,
             sort_order: i,
           });
           const savedVariant = await queryRunner.manager.save(ProductVariant, variant);
-
-          // Track the default variant
-          if (isDefault) {
-            defaultVariant = savedVariant;
-          }
 
           // Map attribute values if provided
           if (vDto.attribute_value_ids?.length) {
@@ -163,13 +139,9 @@ export class ProductsService {
             }
           }
         }
-
-        this.logger.log(`Multi-variant product "${dto.name}" created with ${dto.variants.length} variants`);
       }
 
-      // 3. Set defaultVariant FK on product
-      savedProduct.defaultVariant = defaultVariant!;
-      await queryRunner.manager.save(Product, savedProduct);
+      this.logger.log(`Product "${dto.name}" created with ${dto.variants?.length || 0} variants`);
 
       await queryRunner.commitTransaction();
       return this.findOne(savedProduct.id);
@@ -205,7 +177,6 @@ export class ProductsService {
       .leftJoinAndSelect('product.images', 'images')
       .leftJoinAndSelect('product.inventory', 'inventory')
       .leftJoinAndSelect('product.variants', 'variants')
-      .leftJoinAndSelect('product.defaultVariant', 'dv')
       .leftJoinAndSelect('product.tags', 'tags');
 
     // Search by name or description
@@ -220,12 +191,18 @@ export class ProductsService {
       qb.andWhere('category.id = :category_id', { category_id });
     }
 
-    // Price range — filter on default variant's price
+    // Price range — filter on variant prices
     if (min_price !== undefined) {
-      qb.andWhere('dv.price >= :min_price', { min_price });
+      qb.andWhere(
+        'EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = product.id AND pv.price >= :min_price)',
+        { min_price },
+      );
     }
     if (max_price !== undefined) {
-      qb.andWhere('dv.price <= :max_price', { max_price });
+      qb.andWhere(
+        'EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = product.id AND pv.price <= :max_price)',
+        { max_price },
+      );
     }
 
     if (min_rating !== undefined) {
@@ -259,10 +236,14 @@ export class ProductsService {
       }
     }
 
-    // Sorting — price sorts use default variant
+    // Sorting — price sorts use minimum variant price
     const allowedSortFields = ['created_at', 'name', 'average_rating', 'total_reviews'];
     if (sortBy === 'price') {
-      qb.orderBy('dv.price', sortOrder);
+      qb.addSelect(
+        '(SELECT MIN(pv.price) FROM product_variants pv WHERE pv.product_id = product.id)',
+        'min_variant_price',
+      );
+      qb.orderBy('min_variant_price', sortOrder, 'NULLS LAST');
     } else {
       const safeSortBy = allowedSortFields.includes(sortBy) ? sortBy : 'created_at';
       qb.orderBy(`product.${safeSortBy}`, sortOrder);
@@ -291,7 +272,6 @@ export class ProductsService {
         'brand',
         'variants',
         'variants.attribute_values',
-        'defaultVariant',
       ],
     });
 
@@ -305,7 +285,7 @@ export class ProductsService {
   async update(id: number, dto: UpdateProductDto): Promise<any> {
     const product = await this.productRepository.findOne({
       where: { id },
-      relations: ['variants', 'defaultVariant'],
+      relations: ['variants'],
     });
 
     if (!product) {
@@ -357,28 +337,128 @@ export class ProductsService {
       (updateFields as any).brand = { id: dto.brand_id };
     }
 
-    // If product-level price/sku fields are passed, update the default variant
-    const defaultVariant = product.defaultVariant || product.variants?.[0];
-    if (defaultVariant) {
-      let variantChanged = false;
-      if (dto.price !== undefined) { defaultVariant.price = dto.price; variantChanged = true; }
-      if (dto.sku !== undefined) { defaultVariant.sku = dto.sku; variantChanged = true; }
-      if (dto.weight !== undefined) { defaultVariant.weight = dto.weight; variantChanged = true; }
-
-      if (dto.cost_price !== undefined) { defaultVariant.cost_price = dto.cost_price; variantChanged = true; }
-      if (dto.quantity !== undefined) { defaultVariant.quantity = dto.quantity; variantChanged = true; }
-      if (dto.unit !== undefined) { defaultVariant.unit = dto.unit; variantChanged = true; }
-      if (dto.compare_at_price !== undefined) { defaultVariant.compare_at_price = dto.compare_at_price; variantChanged = true; }
-
-      if (variantChanged) {
-        await this.variantRepository.save(defaultVariant);
-      }
-    }
-
     Object.assign(product, updateFields);
     await this.productRepository.save(product);
 
+    // ─── Variant Synchronization ────────────────────────────────────
+    // Only sync if variants array is explicitly provided in the request.
+    // If dto.variants is undefined, existing variants are left untouched.
+    if (dto.variants !== undefined) {
+      await this.syncVariants(product, dto.variants);
+    }
+
     return this.findOne(id);
+  }
+
+  /**
+   * Synchronize product variants with the incoming array.
+   * - Variants with id → update existing
+   * - Variants without id → create new
+   * - DB variants missing from incoming → soft-deactivate or hard-delete
+   */
+  private async syncVariants(
+    product: Product,
+    incomingVariants: UpdateProductDto['variants'],
+  ): Promise<void> {
+    const existingVariants = product.variants || [];
+    const incomingIds = new Set(
+      (incomingVariants || []).filter((v) => v.id).map((v) => v.id),
+    );
+
+    // ── 1. Update existing & Create new ─────────────────────────
+    for (let i = 0; i < (incomingVariants || []).length; i++) {
+      const dto = incomingVariants![i];
+
+      if (dto.id) {
+        // ── UPDATE existing variant ──
+        const existing = existingVariants.find((v) => v.id === dto.id);
+        if (!existing) {
+          this.logger.warn(`Variant id=${dto.id} not found for product id=${product.id}, skipping`);
+          continue;
+        }
+
+        // Apply field updates
+        if (dto.name !== undefined) existing.name = dto.name;
+        if (dto.sku !== undefined) existing.sku = dto.sku;
+        if (dto.price !== undefined) existing.price = dto.price;
+        if (dto.cost_price !== undefined) existing.cost_price = dto.cost_price;
+        if (dto.weight !== undefined) existing.weight = dto.weight;
+        if (dto.quantity !== undefined) existing.quantity = dto.quantity;
+        if (dto.unit !== undefined) existing.unit = dto.unit;
+        if (dto.compare_at_price !== undefined) existing.compare_at_price = dto.compare_at_price;
+        if (dto.barcode !== undefined) existing.barcode = dto.barcode;
+        if (dto.is_active !== undefined) existing.is_active = dto.is_active;
+        existing.sort_order = i;
+
+        await this.variantRepository.save(existing);
+      } else {
+        // ── CREATE new variant ──
+        const newVariant = this.variantRepository.create({
+          product: { id: product.id } as Product,
+          name: dto.name,
+          sku: dto.sku,
+          price: dto.price,
+          cost_price: dto.cost_price,
+          weight: dto.weight,
+          quantity: dto.quantity,
+          unit: dto.unit,
+          compare_at_price: dto.compare_at_price,
+          barcode: dto.barcode,
+          is_active: dto.is_active !== false,
+          sort_order: i,
+        });
+        await this.variantRepository.save(newVariant);
+      }
+    }
+
+    // ── 2. Handle removed variants (in DB but not in incoming) ──
+    const removedVariants = existingVariants.filter(
+      (v) => !incomingIds.has(v.id),
+    );
+
+    for (const variant of removedVariants) {
+      const hasHistory = await this.variantHasHistory(variant.id);
+
+      if (hasHistory) {
+        // Soft-deactivate: preserve for ERP history
+        variant.is_active = false;
+        await this.variantRepository.save(variant);
+        this.logger.log(
+          `Variant id=${variant.id} (SKU: ${variant.sku}) soft-deactivated — has order/inventory history`,
+        );
+      } else {
+        // Safe to hard-delete
+        await this.variantRepository.remove(variant);
+        this.logger.log(
+          `Variant id=${variant.id} (SKU: ${variant.sku}) hard-deleted — no history`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Check if a variant has any historical references in ERP tables.
+   * Returns true if the variant is referenced by orders, purchase orders,
+   * inventory, or stock movements — meaning it cannot be safely hard-deleted.
+   */
+  private async variantHasHistory(variantId: number): Promise<boolean> {
+    const checks = [
+      `SELECT 1 FROM order_items WHERE variant_id = $1 LIMIT 1`,
+      `SELECT 1 FROM purchase_order_items WHERE variant_id = $1 LIMIT 1`,
+      `SELECT 1 FROM inventory WHERE variant_id = $1 LIMIT 1`,
+      `SELECT 1 FROM stock_movements WHERE variant_id = $1 LIMIT 1`,
+    ];
+
+    for (const sql of checks) {
+      try {
+        const result = await this.dataSource.query(sql, [variantId]);
+        if (result && result.length > 0) return true;
+      } catch {
+        // Table may not exist yet — skip safely
+      }
+    }
+
+    return false;
   }
 
   // Soft delete
@@ -421,7 +501,7 @@ export class ProductsService {
   async addVariant(productId: number, dto: CreateVariantDto): Promise<any> {
     const product = await this.productRepository.findOne({
       where: { id: productId },
-      relations: ['variants', 'defaultVariant'],
+      relations: ['variants'],
     });
     if (!product) throw new NotFoundException('Product not found');
 
@@ -444,15 +524,6 @@ export class ProductsService {
     this.validateVariantPricing(dto);
 
     const sortOrder = (product.variants?.length ?? 0);
-    const isDefault = dto.is_default ?? (sortOrder === 0);
-
-    // If new variant is default, unset others
-    if (isDefault && product.variants?.length > 0) {
-      await this.variantRepository.update(
-        { product: { id: productId } },
-        { is_default: false },
-      );
-    }
 
     const variant = this.variantRepository.create({
       product,
@@ -466,18 +537,10 @@ export class ProductsService {
       unit: dto.unit,
       compare_at_price: dto.compare_at_price,
       is_active: dto.is_active ?? true,
-      is_default: isDefault,
       sort_order: sortOrder,
     });
 
     const saved = await this.variantRepository.save(variant);
-
-    // Update product.defaultVariant FK if this is the new default
-    if (isDefault) {
-      await this.productRepository.update(productId, {
-        defaultVariant: { id: saved.id } as any,
-      });
-    }
 
     // Map attribute values
     if (dto.attribute_value_ids?.length) {
@@ -519,17 +582,7 @@ export class ProductsService {
     this.validateUnitQuantity(merged);
     this.validateVariantPricing(merged);
 
-    // If setting as default, unset others and update product FK
-    if (dto.is_default && !variant.is_default) {
-      await this.variantRepository.update(
-        { product: { id: productId } },
-        { is_default: false },
-      );
-      // Update product.defaultVariant FK
-      await this.productRepository.update(productId, {
-        defaultVariant: { id: variantId } as any,
-      });
-    }
+
 
     Object.assign(variant, dto);
     await this.variantRepository.save(variant);
@@ -540,36 +593,14 @@ export class ProductsService {
   async removeVariant(productId: number, variantId: number): Promise<any> {
     const product = await this.productRepository.findOne({
       where: { id: productId },
-      relations: ['variants', 'defaultVariant'],
+      relations: ['variants'],
     });
     if (!product) throw new NotFoundException('Product not found');
 
     const variant = product.variants?.find(v => v.id === variantId);
     if (!variant) throw new NotFoundException('Variant not found');
 
-    // Prevent deleting the last variant
-    if (product.variants.length <= 1) {
-      throw new BadRequestException('Cannot delete the last variant. Product must have at least 1 variant.');
-    }
-
-    const wasDefault = variant.is_default || product.defaultVariant?.id === variantId;
     await this.variantRepository.remove(variant);
-
-    // If deleted variant was default, promote next one
-    if (wasDefault) {
-      const remaining = await this.variantRepository.find({
-        where: { product: { id: productId } },
-        order: { sort_order: 'ASC' },
-      });
-      if (remaining.length > 0) {
-        remaining[0].is_default = true;
-        await this.variantRepository.save(remaining[0]);
-        // Update product.defaultVariant FK
-        await this.productRepository.update(productId, {
-          defaultVariant: { id: remaining[0].id } as any,
-        });
-      }
-    }
 
     return this.findOne(productId);
   }
@@ -582,13 +613,7 @@ export class ProductsService {
     });
   }
 
-  async getDefaultVariant(productId: number): Promise<ProductVariant | null> {
-    const product = await this.productRepository.findOne({
-      where: { id: productId },
-      relations: ['defaultVariant'],
-    });
-    return product?.defaultVariant || null;
-  }
+
 
   // ═══════════════════════════════════════════════════════════════
   // PRODUCT ATTRIBUTES
@@ -617,59 +642,7 @@ export class ProductsService {
   // PRIVATE HELPERS
   // ═══════════════════════════════════════════════════════════════
 
-  /**
-   * Creates a default variant for simple products (backward compatible).
-   * Returns the saved variant (caller sets it as product.defaultVariant).
-   */
-  private async createDefaultVariant(queryRunner: any, product: Product, dto: CreateProductDto): Promise<ProductVariant> {
-    // Ensure "Default" attribute exists
-    let defaultAttr = await this.attributeRepository.findOne({ where: { name: 'default' } });
-    if (!defaultAttr) {
-      defaultAttr = await queryRunner.manager.save(
-        queryRunner.manager.create(ProductAttribute, { name: 'default', display_name: 'Default' }),
-      );
-    }
 
-    // Ensure "Standard" value exists
-    let defaultValue = await this.attributeValueRepository.findOne({
-      where: { attribute: { id: defaultAttr!.id }, value: 'Standard' },
-    });
-    if (!defaultValue) {
-      defaultValue = await queryRunner.manager.save(
-        queryRunner.manager.create(ProductAttributeValue, {
-          attribute: defaultAttr,
-          value: 'Standard',
-        }),
-      );
-    }
-
-    // Create the default variant with all pricing data
-    const variant = queryRunner.manager.create(ProductVariant, {
-      product,
-      name: 'Standard',
-      sku: dto.sku || `${product.slug}-default`,
-      price: dto.price,
-      cost_price: dto.cost_price,
-      weight: dto.weight,
-      quantity: dto.quantity ?? dto.weight ?? null,
-      unit: dto.unit ?? (dto.weight ? UnitType.KG : null),
-      compare_at_price: dto.compare_at_price,
-      is_active: true,
-      is_default: true,
-      sort_order: 0,
-    });
-    const savedVariant = await queryRunner.manager.save(ProductVariant, variant);
-
-    // Map the default attribute value
-    await queryRunner.manager.save(
-      queryRunner.manager.create(ProductVariantAttributeValue, {
-        variant: savedVariant,
-        attribute_value: defaultValue,
-      }),
-    );
-
-    return savedVariant;
-  }
 
   /**
    * Validates variant array for duplicates
@@ -727,7 +700,7 @@ export class ProductsService {
 
   /**
    * Transforms raw Product entity into variant-enriched API response.
-   * Prices come from defaultVariant — no more product-level price fields.
+   * Product is master info only — no default variant or flat pricing fields.
    */
   private transformProductResponse(product: Product): any {
     const variants = product.variants || [];
@@ -740,8 +713,6 @@ export class ProductsService {
       }
       return (a.sort_order ?? 0) - (b.sort_order ?? 0);
     });
-
-    const dv = product.defaultVariant || sortedVariants.find(v => v.is_default) || sortedVariants[0] || null;
 
     return {
       id: product.id,
@@ -790,13 +761,7 @@ export class ProductsService {
       images: product.images,
       inventory: product.inventory,
 
-      // Pricing from default variant (backward compatible flat fields)
-      price: dv ? Number(dv.price) : null,
-      sku: dv?.sku || null,
-      compare_at_price: dv?.compare_at_price ? Number(dv.compare_at_price) : null,
-
-      // Structured variant data
-      default_variant: dv ? this.transformVariantResponse(dv) : null,
+      // All variants — no default variant concept
       variants: sortedVariants.map(v => this.transformVariantResponse(v)),
     };
   }
@@ -831,7 +796,7 @@ export class ProductsService {
       discount_percent: discountPercent,
       barcode: v.barcode,
       is_active: v.is_active,
-      is_default: v.is_default,
+
       sort_order: v.sort_order,
       attribute_values: v.attribute_values || [],
     };

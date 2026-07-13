@@ -20,6 +20,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let message = 'Internal server error';
     let errors: any = null;
+    let code: any = null;
+    let details: any = null;
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
@@ -31,6 +33,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         const resp = exceptionResponse as any;
         message = resp.message || exception.message;
         errors = resp.errors || null;
+        code = resp.code || null;
+        details = resp.details || null;
 
         // Handle class-validator errors (array of messages)
         if (Array.isArray(message)) {
@@ -54,8 +58,11 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       errorCode,
       data: null,
       ...(errors && { errors }),
+      ...(code && { code }),
+      ...(details && { details }),
       timestamp: new Date().toISOString(),
       path: request.url,
+      stack: exception instanceof Error ? exception.stack : (exception as any)?.stack || null,
     };
 
     response.status(status).json(errorResponse);

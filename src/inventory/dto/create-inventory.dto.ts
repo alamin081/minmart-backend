@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsNumber, IsOptional, Min, IsString, MaxLength } from 'class-validator';
+import { IsNotEmpty, IsNumber, IsOptional, Min, IsString, MaxLength, IsDateString } from 'class-validator';
 import { Type } from 'class-transformer';
 
 /**
@@ -8,12 +8,12 @@ export class RestockDto {
   @IsNotEmpty()
   @Type(() => Number)
   @IsNumber()
-  variant_id: number;
+  variantId: number;
 
   @IsNotEmpty()
   @Type(() => Number)
   @IsNumber()
-  warehouse_id: number;
+  warehouseId: number;
 
   @IsNotEmpty()
   @Type(() => Number)
@@ -22,18 +22,41 @@ export class RestockDto {
   quantity: number;
 
   @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  supplierId?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  batchNumber?: string;
+
+  @IsOptional()
+  @IsDateString()
+  manufacturingDate?: string;
+
+  @IsOptional()
+  @IsDateString()
+  expiryDate?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  purchaseOrderRef?: string;
+
+  @IsOptional()
   @IsString()
   @MaxLength(500)
   notes?: string;
 
   @IsOptional()
   @IsString()
-  reference_type?: string;
+  referenceType?: string;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  reference_id?: number;
+  referenceId?: number;
 }
 
 /**
@@ -43,7 +66,7 @@ export class ReserveStockDto {
   @IsNotEmpty()
   @Type(() => Number)
   @IsNumber()
-  variant_id: number;
+  variantId: number;
 
   @IsNotEmpty()
   @Type(() => Number)
@@ -54,16 +77,16 @@ export class ReserveStockDto {
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  warehouse_id?: number; // If omitted, reserves from any available warehouse
+  warehouseId?: number; // If omitted, reserves from any available warehouse
 
   @IsOptional()
   @IsString()
-  reference_type?: string;
+  referenceType?: string;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  reference_id?: number;
+  referenceId?: number;
 }
 
 /**
@@ -73,7 +96,7 @@ export class ConfirmStockDto {
   @IsNotEmpty()
   @Type(() => Number)
   @IsNumber()
-  variant_id: number;
+  variantId: number;
 
   @IsNotEmpty()
   @Type(() => Number)
@@ -84,16 +107,16 @@ export class ConfirmStockDto {
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  warehouse_id?: number;
+  warehouseId?: number;
 
   @IsOptional()
   @IsString()
-  reference_type?: string;
+  referenceType?: string;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  reference_id?: number;
+  referenceId?: number;
 }
 
 /**
@@ -103,7 +126,7 @@ export class ReleaseStockDto {
   @IsNotEmpty()
   @Type(() => Number)
   @IsNumber()
-  variant_id: number;
+  variantId: number;
 
   @IsNotEmpty()
   @Type(() => Number)
@@ -114,41 +137,14 @@ export class ReleaseStockDto {
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  warehouse_id?: number;
+  warehouseId?: number;
 
   @IsOptional()
   @IsString()
-  reference_type?: string;
+  referenceType?: string;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  reference_id?: number;
-}
-
-/**
- * Legacy create inventory DTO — backward compat
- */
-export class CreateInventoryDto {
-  @IsNotEmpty()
-  @Type(() => Number)
-  @IsNumber()
-  product_id: number;
-
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  store_id?: number;
-
-  @IsNotEmpty()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  stock: number;
-
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(1)
-  low_stock_threshold?: number;
+  referenceId?: number;
 }

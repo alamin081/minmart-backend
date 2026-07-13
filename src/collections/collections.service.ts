@@ -142,7 +142,7 @@ export class CollectionsService {
       .createQueryBuilder('cp')
       .innerJoinAndSelect('cp.product', 'product')
       .leftJoinAndSelect('product.images', 'images')
-      .leftJoinAndSelect('product.defaultVariant', 'defaultVariant')
+
       .leftJoinAndSelect('product.category', 'category')
       .leftJoinAndSelect('product.inventory', 'inventory')
       .leftJoinAndSelect('product.variants', 'variants')
@@ -172,7 +172,7 @@ export class CollectionsService {
       .createQueryBuilder('cp')
       .innerJoinAndSelect('cp.product', 'product')
       .leftJoinAndSelect('product.images', 'images')
-      .leftJoinAndSelect('product.defaultVariant', 'defaultVariant')
+
       .leftJoinAndSelect('product.category', 'category')
       .leftJoinAndSelect('product.inventory', 'inventory')
       .leftJoinAndSelect('product.variants', 'variants')
@@ -203,7 +203,7 @@ export class CollectionsService {
         .createQueryBuilder('cp')
         .innerJoinAndSelect('cp.product', 'product')
         .leftJoinAndSelect('product.images', 'images')
-        .leftJoinAndSelect('product.defaultVariant', 'defaultVariant')
+  
         .leftJoinAndSelect('product.category', 'category')
         .leftJoinAndSelect('product.inventory', 'inventory')
         .leftJoinAndSelect('product.variants', 'variants')
@@ -398,7 +398,7 @@ export class CollectionsService {
   private async executeRules(rules: CollectionRules): Promise<Product[]> {
     const qb = this.productRepo
       .createQueryBuilder('product')
-      .leftJoinAndSelect('product.defaultVariant', 'dv')
+      .leftJoinAndSelect('product.variants', 'variants')
       .where('product.status = :status', { status: 'ACTIVE' });
 
     const { filters, sort, limit } = rules;

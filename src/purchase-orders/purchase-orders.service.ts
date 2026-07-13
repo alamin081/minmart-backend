@@ -134,7 +134,7 @@ export class PurchaseOrdersService {
     try {
       const po = await queryRunner.manager.findOne(PurchaseOrder, {
         where: { id: poId },
-        relations: ['supplier', 'warehouse', 'items', 'items.variant'],
+        relations: ['supplier', 'warehouse', 'items', 'items.variant', 'items.variant.product'],
       });
 
       if (!po) throw new NotFoundException('Purchase order not found');

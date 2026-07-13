@@ -598,6 +598,7 @@ export class PromoBannersService {
    * auto-deactivate banners linking to it.
    */
   @OnEvent('category.deactivated')
+  @OnEvent('category.deleted')
   async handleCategoryDeactivated(payload: { categoryId: number }): Promise<void> {
     const result = await this.bannerRepo
       .createQueryBuilder()

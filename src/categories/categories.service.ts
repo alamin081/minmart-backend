@@ -5,10 +5,12 @@ import {
   Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, IsNull, DataSource } from 'typeorm';
+import { Repository, IsNull, DataSource, In, Like } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Category } from './entities/category.entity';
 import { Product } from '../products/entities/product.entity';
+import { CategoryImage } from './entities/category-image.entity';
+import { ImageStorageService } from '../common/services/image-storage.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { CategoryProductsQueryDto } from './dto/category-products-query.dto';
@@ -22,6 +24,9 @@ export class CategoriesService {
     private readonly categoryRepository: Repository<Category>,
     @InjectRepository(Product)
     private readonly productRepository: Repository<Product>,
+    @InjectRepository(CategoryImage)
+    private readonly categoryImageRepository: Repository<CategoryImage>,
+    private readonly imageStorage: ImageStorageService,
     private readonly dataSource: DataSource,
     private readonly eventEmitter: EventEmitter2,
   ) {}
@@ -136,6 +141,7 @@ export class CategoriesService {
     // Use QueryBuilder to ensure parent_id FK is available on each entity
     const all = await this.categoryRepository
       .createQueryBuilder('cat')
+      .leftJoinAndSelect('cat.images', 'images')
       .where('cat.is_active = :active', { active: true })
       .orderBy('cat.sort_order', 'ASC')
       .addOrderBy('cat.name', 'ASC')
@@ -160,8 +166,8 @@ export class CategoriesService {
       where: { id },
       relations: [
         'products', 'products.images', 'products.inventory',
-        'products.variants', 'products.defaultVariant',
-        'children', 'parent',
+        'products.variants',
+        'children', 'parent', 'images',
       ],
     });
 
@@ -178,7 +184,7 @@ export class CategoriesService {
   async findOneById(id: number): Promise<Category> {
     const category = await this.categoryRepository.findOne({
       where: { id },
-      relations: ['children', 'parent'],
+      relations: ['children', 'parent', 'images'],
     });
 
     if (!category) {
@@ -201,22 +207,46 @@ export class CategoriesService {
       throw new NotFoundException(`Category with ID ${id} not found`);
     }
 
-    if (category.products && category.products.length > 0) {
-      throw new BadRequestException(
-        `Cannot delete category: ${category.products.length} products are assigned to it`,
-      );
+    const hasProducts = category.products && category.products.length > 0;
+    const hasChildren = category.children && category.children.length > 0;
+
+    if (hasProducts || hasChildren) {
+      throw new BadRequestException({
+        statusCode: 400,
+        message: 'Cannot delete category due to active associations',
+        error: 'Bad Request',
+        code: 'CATEGORY_DELETE_BLOCKED',
+        details: {
+          products: (category.products || []).map((p) => ({ id: p.id, name: p.name })),
+          children: (category.children || []).map((c) => ({ id: c.id, name: c.name })),
+        },
+      });
     }
 
-    if (category.children && category.children.length > 0) {
-      throw new BadRequestException(
-        `Cannot delete category: it has ${category.children.length} sub-categories`,
-      );
-    }
+    // Perform soft remove to populate deleted_at column
+    await this.categoryRepository.softRemove(category);
 
-    await this.categoryRepository.delete(id);
-
-    // Emit deactivation event so PromoBanner auto-deactivates linked banners
+    // Emit both deactivated and deleted events so PromoBanner and other modules update status
     this.eventEmitter.emit('category.deactivated', { categoryId: id });
+    this.eventEmitter.emit('category.deleted', { categoryId: id });
+  }
+
+  /**
+   * Restore a soft-deleted category.
+   * NOTE: Linked PromoBanners are NOT reactivated automatically upon category restore.
+   * They must be manually inspected and toggled by an administrator to prevent accidental live campaign overlaps.
+   */
+  async restore(id: number): Promise<Category> {
+    const category = await this.categoryRepository.findOne({
+      where: { id },
+      withDeleted: true,
+    });
+    if (!category) {
+      throw new NotFoundException(`Category with ID ${id} not found`);
+    }
+
+    await this.categoryRepository.restore(id);
+    return this.findOneById(id);
   }
 
   /**
@@ -234,7 +264,6 @@ export class CategoriesService {
       .leftJoinAndSelect('product.images', 'images')
       .leftJoinAndSelect('product.inventory', 'inventory')
       .leftJoinAndSelect('product.variants', 'variants')
-      .leftJoinAndSelect('product.defaultVariant', 'dv')
       .where('category.id = :categoryId', { categoryId });
 
     if (search) {
@@ -261,7 +290,7 @@ export class CategoriesService {
   async getFeatured(): Promise<Category[]> {
     return this.categoryRepository.find({
       where: { is_featured: true, is_active: true },
-      relations: ['children'],
+      relations: ['children', 'images'],
       order: { sort_order: 'ASC', name: 'ASC' },
     });
   }
@@ -272,7 +301,7 @@ export class CategoriesService {
   async getByLevel(level: number): Promise<Category[]> {
     return this.categoryRepository.find({
       where: { level, is_active: true },
-      relations: ['parent', 'children'],
+      relations: ['parent', 'children', 'images'],
       order: { sort_order: 'ASC', name: 'ASC' },
     });
   }
@@ -323,7 +352,7 @@ export class CategoriesService {
 
     const category = await this.categoryRepository.findOne({
       where: whereClause,
-      relations: ['children', 'parent'],
+      relations: ['children', 'parent', 'images'],
     });
 
     if (!category) {
@@ -339,6 +368,7 @@ export class CategoriesService {
   async getHomepageCategories(): Promise<Category[]> {
     return this.categoryRepository.find({
       where: { show_in_homepage: true, is_active: true },
+      relations: ['images'],
       order: { sort_order: 'ASC' },
     });
   }
@@ -350,6 +380,7 @@ export class CategoriesService {
   async getMenuCategories(): Promise<any[]> {
     const all = await this.categoryRepository
       .createQueryBuilder('cat')
+      .leftJoinAndSelect('cat.images', 'images')
       .where('cat.show_in_menu = :show', { show: true })
       .andWhere('cat.is_active = :active', { active: true })
       .orderBy('cat.sort_order', 'ASC')
@@ -374,15 +405,18 @@ export class CategoriesService {
     if (isNumeric) {
       category = await this.categoryRepository.findOne({
         where: { id: Number(idOrSlug) },
+        relations: ['images'],
       });
     } else {
       // Try slug first, then path
       category = await this.categoryRepository.findOne({
         where: { slug: idOrSlug },
+        relations: ['images'],
       });
       if (!category && idOrSlug.includes('/')) {
         category = await this.categoryRepository.findOne({
           where: { path: idOrSlug },
+          relations: ['images'],
         });
       }
     }
@@ -454,18 +488,23 @@ export class CategoriesService {
       .createQueryBuilder('product')
       .leftJoinAndSelect('product.category', 'category')
       .leftJoinAndSelect('product.images', 'images')
-      .leftJoinAndSelect('product.defaultVariant', 'dv')
       .leftJoinAndSelect('product.variants', 'variants')
       .where('product.category_id IN (:...categoryIds)', { categoryIds })
       .andWhere('product.status = :status', { status: 'ACTIVE' })
       .andWhere('product.deleted_at IS NULL');
 
-    // Optional: price range filter (via defaultVariant price)
+    // Optional: price range filter (via variant prices)
     if (minPrice !== undefined) {
-      productQuery.andWhere('dv.price >= :minPrice', { minPrice });
+      productQuery.andWhere(
+        'EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = product.id AND pv.price >= :minPrice)',
+        { minPrice },
+      );
     }
     if (maxPrice !== undefined) {
-      productQuery.andWhere('dv.price <= :maxPrice', { maxPrice });
+      productQuery.andWhere(
+        'EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = product.id AND pv.price <= :maxPrice)',
+        { maxPrice },
+      );
     }
 
     // Optional: inStock filter (check warehouse_stock)
@@ -484,7 +523,11 @@ export class CategoriesService {
 
     // Sorting
     if (sortBy === 'price') {
-      productQuery.orderBy('dv.price', sortOrder);
+      productQuery.addSelect(
+        '(SELECT MIN(pv.price) FROM product_variants pv WHERE pv.product_id = product.id)',
+        'min_variant_price',
+      );
+      productQuery.orderBy('min_variant_price', sortOrder, 'NULLS LAST');
     } else if (sortBy === 'name') {
       productQuery.orderBy('product.name', sortOrder);
     } else {
@@ -620,6 +663,20 @@ export class CategoriesService {
         newPath = newParent.path ? `${newParent.path}/${newSlug}` : `${newParent.slug}/${newSlug}`;
       }
 
+      if (newLevel > 1) {
+        const bannerCount = await queryRunner.manager.count('CategoryImage', {
+          where: {
+            category: { id },
+            imageType: In(['cover_banner', 'mobile_banner']),
+          },
+        });
+        if (bannerCount > 0) {
+          throw new BadRequestException(
+            `Cannot demote category to a subcategory. It has cover/mobile banners. Delete these banners first.`,
+          );
+        }
+      }
+
       const oldPath = category.path;
 
       // Apply all DTO updates
@@ -662,15 +719,12 @@ export class CategoriesService {
     newParentLevel: number,
     manager: any,
   ): Promise<void> {
-    // Find all descendants whose path starts with oldPath/
-    const descendants = await manager.find(Category, {
-      where: {},
+    // Find only the affected descendants whose path starts with oldPath/
+    const affectedDescendants = await manager.find(Category, {
+      where: {
+        path: Like(`${oldPath}/%`),
+      },
     });
-
-    // Filter descendants manually (LIKE 'oldPath/%')
-    const affectedDescendants = descendants.filter(
-      (c: Category) => c.path && c.path.startsWith(oldPath + '/'),
-    );
 
     for (const desc of affectedDescendants) {
       const oldDescPath = desc.path;
@@ -694,7 +748,7 @@ export class CategoriesService {
     parentId: number,
     manager?: any,
   ): Promise<void> {
-    const repo = manager || this.categoryRepository;
+    const repo = manager ? manager.getRepository(Category) : this.categoryRepository;
 
     if (categoryId === parentId) {
       throw new BadRequestException('Category cannot be its own parent');
@@ -924,5 +978,120 @@ export class CategoriesService {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '');
+  }
+
+  /**
+   * Uploads category image for a specific slot type.
+   * Handles level conditional validation and transaction-safe upsert flow.
+   */
+  async uploadCategoryImage(
+    categoryId: number,
+    imageType: string,
+    file: Express.Multer.File,
+  ): Promise<CategoryImage> {
+    // 1. Fetch category and check level constraints
+    const category = await this.categoryRepository.findOne({
+      where: { id: categoryId },
+    });
+    if (!category) {
+      throw new NotFoundException(`Category with ID ${categoryId} not found`);
+    }
+
+    const level = category.level || 1;
+    if (level > 1 && (imageType === 'cover_banner' || imageType === 'mobile_banner')) {
+      throw new BadRequestException(
+        `Subcategories (level > 1) only support 'icon' and 'thumbnail' types.`,
+      );
+    }
+
+    // 2. Upload image via ImageStorageService (outside transaction)
+    const storageResult = await this.imageStorage.uploadImage(file);
+
+    const queryRunner = this.dataSource.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    let oldImageUrl: string | null = null;
+    let savedImage: CategoryImage;
+
+    try {
+      // 3. Find if an image of this type already exists
+      const existing = await queryRunner.manager.findOne(CategoryImage, {
+        where: {
+          category: { id: categoryId },
+          imageType,
+        },
+      });
+
+      if (existing) {
+        oldImageUrl = existing.imageUrl;
+        await queryRunner.manager.remove(CategoryImage, existing);
+      }
+
+      // 4. Create and save new CategoryImage record
+      const newImage = queryRunner.manager.create(CategoryImage, {
+        category,
+        imageType,
+        imageData: storageResult.image_data || undefined,
+        imageUrl: storageResult.image_url || undefined,
+        mimeType: storageResult.mime_type,
+        fileSize: storageResult.file_size,
+      });
+
+      savedImage = await queryRunner.manager.save(CategoryImage, newImage);
+      await queryRunner.commitTransaction();
+    } catch (error) {
+      await queryRunner.rollbackTransaction();
+      throw error;
+    } finally {
+      await queryRunner.release();
+    }
+
+    // 5. Cleanup cloud storage for the overwritten/replaced image after successful commit
+    if (oldImageUrl) {
+      try {
+        await this.imageStorage.deleteImage(oldImageUrl);
+      } catch (err) {
+        this.logger.warn(`Failed to delete old image from cloud: ${oldImageUrl}. Error: ${err.message}`);
+      }
+    }
+
+    return savedImage;
+  }
+
+  /**
+   * Fetch raw binary category image from database.
+   */
+  async getRawImage(categoryId: number, imageId: number): Promise<CategoryImage> {
+    const image = await this.categoryImageRepository.findOne({
+      where: { id: imageId, category: { id: categoryId } },
+    });
+    if (!image || !image.imageData) {
+      throw new NotFoundException('Raw image not found');
+    }
+    return image;
+  }
+
+  /**
+   * Delete a category image slot completely.
+   */
+  async deleteCategoryImage(categoryId: number, imageType: string): Promise<void> {
+    const existing = await this.categoryImageRepository.findOne({
+      where: {
+        category: { id: categoryId },
+        imageType,
+      },
+    });
+
+    if (existing) {
+      if (existing.imageUrl) {
+        try {
+          await this.imageStorage.deleteImage(existing.imageUrl);
+        } catch (err) {
+          this.logger.warn(`Failed to delete image from cloud: ${existing.imageUrl}. Error: ${err.message}`);
+        }
+      }
+      await this.categoryImageRepository.remove(existing);
+    }
   }
 }

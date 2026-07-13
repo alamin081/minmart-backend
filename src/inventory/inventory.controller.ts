@@ -15,7 +15,6 @@ import {
 import { Response } from 'express';
 import { InventoryService } from './inventory.service';
 import {
-  CreateInventoryDto,
   RestockDto,
   ReserveStockDto,
   ConfirmStockDto,
@@ -188,13 +187,6 @@ export class InventoryController {
   // ═══════════════════════════════════════════════════════════════
   // LEGACY endpoints (preserved)
   // ═══════════════════════════════════════════════════════════════
-
-  @Post()
-  @UseGuards(RolesGuard)
-  @Roles(Role.ADMIN, Role.MANAGER)
-  create(@Body() dto: CreateInventoryDto) {
-    return this.service.create(dto);
-  }
 
   @Public()
   @Get('product/:id')
