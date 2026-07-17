@@ -758,7 +758,7 @@ export class ProductsService {
       updated_at: product.updated_at,
       category: product.category,
       brand: product.brand,
-      images: product.images,
+      images: (product.images || []).map(({ image_data, ...rest }) => rest),
       inventory: product.inventory,
 
       // All variants — no default variant concept
