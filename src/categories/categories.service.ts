@@ -62,16 +62,29 @@ export class CategoriesService {
     await this.validateSiblingSlug(slug, dto.parent_id || null, null);
 
     const category = this.categoryRepository.create({
-      ...dto,
+      name: dto.name,
       slug,
+      description: dto.description ?? undefined,
+      icon: dto.icon ?? undefined,
+      theme_color: dto.theme_color ?? undefined,
+      seo_title: dto.seo_title ?? undefined,
+      seo_description: dto.seo_description ?? undefined,
+      seo_keywords: dto.seo_keywords ?? undefined,
+      sort_order: dto.sort_order,
+      is_active: dto.is_active,
+      is_featured: dto.is_featured,
+      show_in_homepage: dto.show_in_homepage,
+      show_in_menu: dto.show_in_menu,
+      metadata: dto.metadata,
       parent: parent || undefined,
       level,
       path,
     });
 
     const saved = await this.categoryRepository.save(category);
+    const savedCategory = Array.isArray(saved) ? saved[0] : saved;
     this.logger.log(`Category "${dto.name}" created at level ${level}, path: ${path}`);
-    return this.findOneById(saved.id);
+    return this.findOneById(savedCategory.id);
   }
 
   /**
