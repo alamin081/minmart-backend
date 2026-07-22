@@ -1,28 +1,30 @@
 import {
-  Controller,
-  Get,
-  Post,
-  Patch,
-  Delete,
-  Body,
-  Param,
-  ParseIntPipe,
+  Controller, Get, Post, Patch, Delete,
+  Body, Param, ParseIntPipe,
 } from '@nestjs/common';
+import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam } from '@nestjs/swagger';
 import { CartService } from './cart.service';
 import { AddCartItemDto } from './dto/add-cart-item.dto';
 import { UpdateCartItemDto } from './dto/update-cart-item.dto';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { ApiStandardErrors } from '../common/swagger';
 
+@ApiTags('Cart')
+@ApiBearerAuth('access-token')
 @Controller('cart')
 export class CartController {
   constructor(private readonly cartService: CartService) {}
 
   @Get()
+  @ApiOperation({ summary: 'Get current user\'s cart with items' })
+  @ApiStandardErrors()
   getCart(@CurrentUser('sub') userId: number) {
     return this.cartService.getCart(userId);
   }
 
   @Post('items')
+  @ApiOperation({ summary: 'Add an item to cart' })
+  @ApiStandardErrors()
   addItem(
     @CurrentUser('sub') userId: number,
     @Body() dto: AddCartItemDto,
@@ -31,6 +33,9 @@ export class CartController {
   }
 
   @Patch('items/:id')
+  @ApiOperation({ summary: 'Update cart item quantity' })
+  @ApiParam({ name: 'id', description: 'Cart item ID', example: 1 })
+  @ApiStandardErrors()
   updateItem(
     @CurrentUser('sub') userId: number,
     @Param('id', ParseIntPipe) itemId: number,
@@ -40,6 +45,9 @@ export class CartController {
   }
 
   @Delete('items/:id')
+  @ApiOperation({ summary: 'Remove an item from cart' })
+  @ApiParam({ name: 'id', description: 'Cart item ID', example: 1 })
+  @ApiStandardErrors()
   removeItem(
     @CurrentUser('sub') userId: number,
     @Param('id', ParseIntPipe) itemId: number,
@@ -48,6 +56,8 @@ export class CartController {
   }
 
   @Delete()
+  @ApiOperation({ summary: 'Clear entire cart' })
+  @ApiStandardErrors()
   clearCart(@CurrentUser('sub') userId: number) {
     return this.cartService.clearCart(userId);
   }

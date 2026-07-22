@@ -1,20 +1,11 @@
 import {
-  Controller,
-  Get,
-  Post,
-  Body,
-  Param,
-  Patch,
-  Delete,
-  Query,
-  ParseIntPipe,
-  UseGuards,
-  UseInterceptors,
-  UploadedFile,
-  Res,
+  Controller, Get, Post, Body, Param, Patch, Delete,
+  Query, ParseIntPipe, UseGuards, UseInterceptors,
+  UploadedFile, Res,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Response } from 'express';
+import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam, ApiQuery, ApiConsumes, ApiBody } from '@nestjs/swagger';
 import { CategoriesService } from './categories.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
@@ -24,7 +15,9 @@ import { Public } from '../common/decorators/public.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { Permission } from '../common/enums/permission.enum';
+import { ApiStandardErrors } from '../common/swagger';
 
+@ApiTags('Categories')
 @Controller('categories')
 export class CategoriesController {
   constructor(private readonly service: CategoriesService) {}
@@ -87,6 +80,9 @@ export class CategoriesController {
   @Post()
   @UseGuards(PermissionsGuard)
   @Permissions(Permission.CATEGORIES_CREATE)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'Create a new category (requires CATEGORIES_CREATE)' })
+  @ApiStandardErrors()
   async create(@Body() dto: CreateCategoryDto) {
     const created = await this.service.create(dto);
     return this.transformCategoryResponse(created);
@@ -95,6 +91,10 @@ export class CategoriesController {
   @Patch(':id')
   @UseGuards(PermissionsGuard)
   @Permissions(Permission.CATEGORIES_UPDATE)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'Update a category (requires CATEGORIES_UPDATE)' })
+  @ApiParam({ name: 'id', description: 'Category ID', example: 1 })
+  @ApiStandardErrors()
   async update(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateCategoryDto,
@@ -106,6 +106,10 @@ export class CategoriesController {
   @Delete(':id')
   @UseGuards(PermissionsGuard)
   @Permissions(Permission.CATEGORIES_DELETE)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'Soft-delete a category (requires CATEGORIES_DELETE)' })
+  @ApiParam({ name: 'id', description: 'Category ID', example: 1 })
+  @ApiStandardErrors()
   async remove(@Param('id', ParseIntPipe) id: number) {
     return this.service.remove(id);
   }
@@ -113,6 +117,10 @@ export class CategoriesController {
   @Patch(':id/restore')
   @UseGuards(PermissionsGuard)
   @Permissions(Permission.CATEGORIES_UPDATE)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'Restore a soft-deleted category' })
+  @ApiParam({ name: 'id', description: 'Category ID', example: 1 })
+  @ApiStandardErrors()
   async restore(@Param('id', ParseIntPipe) id: number) {
     const restored = await this.service.restore(id);
     return this.transformCategoryResponse(restored);
@@ -124,6 +132,12 @@ export class CategoriesController {
   @UseGuards(PermissionsGuard)
   @Permissions(Permission.CATEGORIES_UPDATE)
   @UseInterceptors(FileInterceptor('file'))
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'Upload a category image' })
+  @ApiParam({ name: 'id', description: 'Category ID', example: 1 })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({ schema: { type: 'object', properties: { file: { type: 'string', format: 'binary' }, imageType: { type: 'string', enum: ['icon', 'thumbnail', 'cover_banner', 'mobile_banner'] } }, required: ['file', 'imageType'] } })
+  @ApiStandardErrors()
   async uploadImage(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UploadCategoryImageDto,
@@ -136,6 +150,11 @@ export class CategoriesController {
   @Delete(':id/images/:imageType')
   @UseGuards(PermissionsGuard)
   @Permissions(Permission.CATEGORIES_UPDATE)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'Delete a category image by type' })
+  @ApiParam({ name: 'id', description: 'Category ID', example: 1 })
+  @ApiParam({ name: 'imageType', description: 'Image type to delete', example: 'thumbnail' })
+  @ApiStandardErrors()
   async deleteImage(
     @Param('id', ParseIntPipe) id: number,
     @Param('imageType') imageType: string,
@@ -146,6 +165,9 @@ export class CategoriesController {
 
   @Public()
   @Get(':id/images/:imageId/raw')
+  @ApiOperation({ summary: 'Serve raw category image binary' })
+  @ApiParam({ name: 'id', description: 'Category ID', example: 1 })
+  @ApiParam({ name: 'imageId', description: 'Image record ID', example: 10 })
   async serveRawImage(
     @Param('id', ParseIntPipe) categoryId: number,
     @Param('imageId', ParseIntPipe) imageId: number,
@@ -161,6 +183,8 @@ export class CategoriesController {
 
   @Public()
   @Get()
+  @ApiOperation({ summary: 'List all categories (flat list)' })
+  @ApiStandardErrors()
   async findAll() {
     const list = await this.service.findAll();
     return list.map((c) => this.transformCategoryResponse(c));
@@ -168,6 +192,9 @@ export class CategoriesController {
 
   @Public()
   @Get('tree')
+  @ApiOperation({ summary: 'Get full category tree with nested children' })
+  @ApiQuery({ name: 'includeProductCount', required: false, description: 'Include product counts', example: 'true' })
+  @ApiStandardErrors()
   async getTree(@Query('includeProductCount') includeProductCount?: string) {
     const withCount = includeProductCount === 'true' || includeProductCount === '1';
     const tree = await this.service.getTree(withCount);
@@ -176,6 +203,8 @@ export class CategoriesController {
 
   @Public()
   @Get('featured')
+  @ApiOperation({ summary: 'Get featured categories' })
+  @ApiStandardErrors()
   async getFeatured() {
     const featured = await this.service.getFeatured();
     return featured.map((c) => this.transformCategoryResponse(c));
@@ -183,6 +212,8 @@ export class CategoriesController {
 
   @Public()
   @Get('homepage')
+  @ApiOperation({ summary: 'Get homepage categories' })
+  @ApiStandardErrors()
   async getHomepage() {
     const list = await this.service.getHomepageCategories();
     return list.map((c) => this.transformCategoryResponse(c));
@@ -190,6 +221,8 @@ export class CategoriesController {
 
   @Public()
   @Get('menu')
+  @ApiOperation({ summary: 'Get menu categories as tree' })
+  @ApiStandardErrors()
   async getMenu() {
     const menu = await this.service.getMenuCategories();
     return this.transformCategoryTree(menu);
@@ -197,6 +230,9 @@ export class CategoriesController {
 
   @Public()
   @Get('level/:level')
+  @ApiOperation({ summary: 'Get categories by depth level' })
+  @ApiParam({ name: 'level', description: 'Depth level (0 = root)', example: 0 })
+  @ApiStandardErrors()
   async getByLevel(@Param('level', ParseIntPipe) level: number) {
     const list = await this.service.getByLevel(level);
     return list.map((c) => this.transformCategoryResponse(c));
@@ -204,6 +240,9 @@ export class CategoriesController {
 
   @Public()
   @Get('slug/:slug')
+  @ApiOperation({ summary: 'Find a category by slug' })
+  @ApiParam({ name: 'slug', description: 'Category slug', example: 'rice-grains' })
+  @ApiStandardErrors()
   async findBySlug(@Param('slug') slug: string) {
     const category = await this.service.findBySlug(slug);
     return this.transformCategoryResponse(category);
@@ -213,6 +252,9 @@ export class CategoriesController {
 
   @Public()
   @Get(':id/breadcrumbs')
+  @ApiOperation({ summary: 'Get breadcrumb chain for a category' })
+  @ApiParam({ name: 'id', description: 'Category ID', example: 5 })
+  @ApiStandardErrors()
   async getBreadcrumbs(@Param('id', ParseIntPipe) id: number) {
     const chain = await this.service.getBreadcrumbs(id);
     return chain.map((c) => this.transformCategoryResponse(c));
@@ -220,6 +262,12 @@ export class CategoriesController {
 
   @Public()
   @Get(':id/products')
+  @ApiOperation({ summary: 'Get products in a category (paginated)' })
+  @ApiParam({ name: 'id', description: 'Category ID', example: 5 })
+  @ApiQuery({ name: 'page', required: false, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, example: 10 })
+  @ApiQuery({ name: 'search', required: false })
+  @ApiStandardErrors()
   async getProductsByCategory(
     @Param('id', ParseIntPipe) categoryId: number,
     @Query('page') page = 1,
@@ -231,6 +279,9 @@ export class CategoriesController {
 
   @Public()
   @Get(':idOrSlug/page-data')
+  @ApiOperation({ summary: 'Get complete category page data (category + breadcrumbs + subcategories + products)' })
+  @ApiParam({ name: 'idOrSlug', description: 'Category ID or slug', example: 'rice-grains' })
+  @ApiStandardErrors()
   async getCategoryPageData(@Param('idOrSlug') idOrSlug: string) {
     const data = await this.service.getCategoryPageData(idOrSlug);
     return {
@@ -243,6 +294,9 @@ export class CategoriesController {
 
   @Public()
   @Get(':idOrSlug/all-products')
+  @ApiOperation({ summary: 'Get all products from category and its descendants' })
+  @ApiParam({ name: 'idOrSlug', description: 'Category ID or slug', example: 'rice-grains' })
+  @ApiStandardErrors()
   async getDescendantProducts(
     @Param('idOrSlug') idOrSlug: string,
     @Query() query: CategoryProductsQueryDto,
@@ -254,6 +308,9 @@ export class CategoriesController {
 
   @Public()
   @Get(':id')
+  @ApiOperation({ summary: 'Get category by ID with products' })
+  @ApiParam({ name: 'id', description: 'Category ID', example: 1 })
+  @ApiStandardErrors()
   async findOne(@Param('id', ParseIntPipe) id: number) {
     const category = await this.service.findOneWithProducts(id);
     return this.transformCategoryResponse(category);

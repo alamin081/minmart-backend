@@ -35,14 +35,20 @@ export class CollectionsService {
   // ═══════════════════════════════════════════════════════════════
 
   async create(dto: CreateCollectionDto): Promise<Collection> {
-    const slug = dto.slug || this.generateSlug(dto.name);
+    const slugInput = dto.slug || dto.name;
+    const slug = this.generateSlug(slugInput);
 
     // Validate rules for auto collections
     if (dto.type === 'auto') {
-      if (!dto.rules || !dto.rules.filters) {
+      if (!dto.rules || !dto.rules.filters || Object.keys(dto.rules.filters).length === 0) {
         throw new BadRequestException('Auto collections require rules with at least one filter');
       }
       this.validateRules(dto.rules);
+    }
+
+    // Strip rules from manual collections
+    if (dto.type === 'manual') {
+      dto.rules = undefined as any;
     }
 
     const collection = this.collectionRepo.create({
@@ -65,11 +71,30 @@ export class CollectionsService {
     const collection = await this.collectionRepo.findOne({ where: { id } });
     if (!collection) throw new NotFoundException(`Collection ${id} not found`);
 
-    if (dto.rules) {
+    // BUG-06: Validate type changes properly
+    if (dto.type && dto.type !== collection.type) {
+      if (dto.type === 'auto') {
+        // Manual → Auto: require rules
+        if (!dto.rules || !dto.rules.filters || Object.keys(dto.rules.filters).length === 0) {
+          throw new BadRequestException('Switching to auto requires rules with at least one filter');
+        }
+        this.validateRules(dto.rules);
+      } else if (dto.type === 'manual') {
+        // Auto → Manual: clear rules and auto-generated products
+        dto.rules = undefined as any;
+        await this.collectionProductRepo.delete({ collection: { id } } as any);
+        this.logger.log(`Cleared auto-generated products for collection ${id} (type change to manual)`);
+      }
+    } else if (dto.rules) {
       this.validateRules(dto.rules);
     }
 
     Object.assign(collection, dto);
+    
+    // Always sanitize slug before saving (in case dto.slug was provided)
+    if (dto.slug !== undefined) {
+      collection.slug = this.generateSlug(dto.slug || dto.name || collection.name);
+    }
     await this.collectionRepo.save(collection);
 
     // Emit deactivation event for promo banner consistency
@@ -108,18 +133,24 @@ export class CollectionsService {
    * Admin: returns ALL collections (including inactive) with product counts.
    */
   async findAllForAdmin(): Promise<Collection[]> {
+    // Use QueryBuilder to filter out soft-deleted/inactive products properly
     const collections = await this.collectionRepo.find({
-      relations: ['collection_products'],
       order: { display_order: 'ASC', name: 'ASC' },
     });
 
-    // Filter out collection_products where the product is null/undefined (indicating a soft-deleted product)
+    // Load collection_products with proper product status filtering
     for (const col of collections) {
-      if (col.collection_products) {
-        col.collection_products = col.collection_products.filter(
-          (cp) => cp.product !== null && cp.product !== undefined,
-        );
-      }
+      const cps = await this.collectionProductRepo
+        .createQueryBuilder('cp')
+        .innerJoinAndSelect('cp.product', 'product')
+        .leftJoinAndSelect('product.images', 'images')
+        .leftJoinAndSelect('product.variants', 'variants')
+        .where('cp.collection_id = :colId', { colId: col.id })
+        .andWhere('product.status = :status', { status: 'ACTIVE' })
+        .andWhere('product.deleted_at IS NULL')
+        .orderBy('cp.display_order', 'ASC')
+        .getMany();
+      col.collection_products = cps;
     }
     return collections;
   }
@@ -254,29 +285,39 @@ export class CollectionsService {
       .getRawOne();
     let nextOrder = (maxOrder?.max || 0) + 1;
 
-    const added: CollectionProduct[] = [];
+    // Bulk verify products exist
+    const validProducts = await this.productRepo
+      .createQueryBuilder('p')
+      .where('p.id IN (:...ids)', { ids: productIds })
+      .andWhere('p.status = :status', { status: 'ACTIVE' })
+      .getMany();
+    const validIds = new Set(validProducts.map((p) => p.id));
+
+    // Bulk check existing to skip duplicates
+    const existingCps = await this.collectionProductRepo.find({
+      where: { collection: { id: collectionId } },
+      relations: ['product'],
+    });
+    const existingIds = new Set(existingCps.map((cp) => (cp.product as any)?.id || cp.product));
+
+    const toInsert: CollectionProduct[] = [];
     for (const productId of productIds) {
-      // Verify product exists
-      const product = await this.productRepo.findOne({ where: { id: productId } });
-      if (!product) {
-        this.logger.warn(`Product ${productId} not found, skipping`);
+      if (!validIds.has(productId)) {
+        this.logger.warn(`Product ${productId} not found or inactive, skipping`);
         continue;
       }
+      if (existingIds.has(productId)) continue;
 
-      // Skip duplicates
-      const existing = await this.collectionProductRepo.findOne({
-        where: { collection: { id: collectionId }, product: { id: productId } },
-      });
-      if (existing) continue;
-
-      const cp = this.collectionProductRepo.create({
-        collection: { id: collectionId } as any,
-        product: { id: productId } as any,
-        display_order: nextOrder++,
-      });
-      added.push(await this.collectionProductRepo.save(cp));
+      toInsert.push(
+        this.collectionProductRepo.create({
+          collection: { id: collectionId } as any,
+          product: { id: productId } as any,
+          display_order: nextOrder++,
+        }),
+      );
     }
 
+    const added = toInsert.length > 0 ? await this.collectionProductRepo.save(toInsert) : [];
     this.logger.log(`Added ${added.length} products to collection "${collection.name}"`);
     return added;
   }
@@ -304,19 +345,81 @@ export class CollectionsService {
     const collection = await this.collectionRepo.findOne({ where: { id: collectionId } });
     if (!collection) throw new NotFoundException(`Collection ${collectionId} not found`);
 
-    for (const item of items) {
-      await this.collectionProductRepo
-        .createQueryBuilder()
-        .update()
-        .set({ display_order: item.display_order })
-        .where('collection_id = :collectionId AND product_id = :productId', {
-          collectionId,
-          productId: item.product_id,
-        })
-        .execute();
-    }
+    // Bulk update using a single transaction
+    await this.dataSource.transaction(async (manager) => {
+      for (const item of items) {
+        await manager
+          .createQueryBuilder()
+          .update(CollectionProduct)
+          .set({ display_order: item.display_order })
+          .where('collection_id = :collectionId AND product_id = :productId', {
+            collectionId,
+            productId: item.product_id,
+          })
+          .execute();
+      }
+    });
 
     this.logger.log(`Reordered ${items.length} products in collection "${collection.name}"`);
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // IMAGE UPLOAD & SERVING
+  // ═══════════════════════════════════════════════════════════════
+
+  async uploadImage(id: number, file: Express.Multer.File): Promise<Collection> {
+    const collection = await this.collectionRepo.findOne({ where: { id } });
+    if (!collection) throw new NotFoundException(`Collection ${id} not found`);
+
+    if (!file) {
+      throw new BadRequestException('No file uploaded');
+    }
+
+    const maxSize = 5 * 1024 * 1024; // 5MB
+    if (file.size > maxSize) {
+      throw new BadRequestException('File size exceeds 5MB limit');
+    }
+
+    if (!file.mimetype.startsWith('image/')) {
+      throw new BadRequestException('Only image files are allowed');
+    }
+
+    collection.image_data = file.buffer;
+    collection.mime_type = file.mimetype;
+    // Store a simple marker URL — the actual image is served from image_data via the raw endpoint
+    collection.image_url = `/collections/${id}/image`;
+
+    await this.collectionRepo.save(collection);
+    this.logger.log(`Uploaded image for collection "${collection.name}"`);
+
+    // Remove the binary data before returning to avoid large payloads
+    const { image_data, ...rest } = collection;
+    return rest as Collection;
+  }
+
+  async removeImage(id: number): Promise<Collection> {
+    const collection = await this.collectionRepo.findOne({ where: { id } });
+    if (!collection) throw new NotFoundException(`Collection ${id} not found`);
+
+    collection.image_data = null as any;
+    collection.mime_type = null as any;
+    collection.image_url = null as any;
+
+    await this.collectionRepo.save(collection);
+    this.logger.log(`Removed image for collection "${collection.name}"`);
+
+    const { image_data, ...rest } = collection;
+    return rest as Collection;
+  }
+
+  async getRawImage(id: number): Promise<{ image_data: Buffer; mime_type: string; image_url: string }> {
+    const collection = await this.collectionRepo.findOne({
+      where: { id },
+      select: ['image_data', 'mime_type', 'image_url'], // Ensure binary is fetched
+    });
+    
+    if (!collection) throw new NotFoundException(`Collection ${id} not found`);
+    return collection;
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -453,7 +556,7 @@ export class CollectionsService {
       // Has discount filter
       if (filters.hasDiscount) {
         qb.andWhere(
-          'dv.compare_at_price IS NOT NULL AND dv.compare_at_price > dv.price',
+          'variants.compare_at_price IS NOT NULL AND variants.compare_at_price > variants.price',
         );
       }
 
@@ -473,7 +576,7 @@ export class CollectionsService {
           qb.orderBy('product.average_rating', sort.order);
           break;
         case 'price':
-          qb.orderBy('dv.price', sort.order);
+          qb.orderBy('variants.price', sort.order);
           break;
         case 'name':
           qb.orderBy('product.name', sort.order);
@@ -535,6 +638,26 @@ export class CollectionsService {
   // ═══════════════════════════════════════════════════════════════
 
   private validateRules(rules: CollectionRules): void {
+    // Validate filters exist and are not empty
+    if (!rules.filters) {
+      throw new BadRequestException('Rules must include a filters object');
+    }
+
+    // Check that at least one meaningful filter is set
+    const f = rules.filters;
+    const hasAnyFilter =
+      (f.tags && f.tags.length > 0) ||
+      (f.categories && f.categories.length > 0) ||
+      f.minRating !== undefined ||
+      f.inStock ||
+      f.createdAfter ||
+      f.hasDiscount ||
+      f.isFeatured;
+
+    if (!hasAnyFilter) {
+      throw new BadRequestException('Auto collection rules must have at least one active filter');
+    }
+
     if (rules.sort) {
       const validSortFields = ['createdAt', 'sales', 'rating', 'price', 'name'];
       if (!validSortFields.includes(rules.sort.field)) {

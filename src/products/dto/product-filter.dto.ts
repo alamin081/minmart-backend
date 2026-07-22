@@ -1,29 +1,35 @@
 import { IsOptional, IsString, IsNumber, IsIn, Min, Max } from 'class-validator';
 import { Type } from 'class-transformer';
+import { ApiPropertyOptional } from '@nestjs/swagger';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 
 export class ProductFilterDto extends PaginationQueryDto {
+  @ApiPropertyOptional({ description: 'Search term for product name/description', example: 'rice' })
   @IsOptional()
   @IsString()
   search?: string;
 
+  @ApiPropertyOptional({ description: 'Filter by category ID', example: 5 })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
   category_id?: number;
 
+  @ApiPropertyOptional({ description: 'Minimum price filter', example: 50, minimum: 0 })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
   min_price?: number;
 
+  @ApiPropertyOptional({ description: 'Maximum price filter', example: 500, minimum: 0 })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
   max_price?: number;
 
+  @ApiPropertyOptional({ description: 'Minimum rating filter (0-5)', example: 4, minimum: 0, maximum: 5 })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
@@ -31,19 +37,23 @@ export class ProductFilterDto extends PaginationQueryDto {
   @Max(5)
   min_rating?: number;
 
+  @ApiPropertyOptional({ description: 'Filter by stock availability', example: 'true', enum: ['true', 'false', '1', '0'] })
   @IsOptional()
   @IsIn(['true', 'false', '1', '0'])
   in_stock?: string;
 
+  @ApiPropertyOptional({ description: 'Filter by featured status', example: 'true', enum: ['true', 'false', '1', '0'] })
   @IsOptional()
   @IsIn(['true', 'false', '1', '0'])
   is_featured?: string;
 
+  @ApiPropertyOptional({ description: 'Filter by product status', example: 'ACTIVE', enum: ['ACTIVE', 'INACTIVE'] })
   @IsOptional()
   @IsIn(['ACTIVE', 'INACTIVE'])
   status?: string;
 
   /** Comma-separated tags filter (e.g., "organic,new,sale") */
+  @ApiPropertyOptional({ description: 'Comma-separated tags filter', example: 'organic,new' })
   @IsOptional()
   @IsString()
   tags?: string;

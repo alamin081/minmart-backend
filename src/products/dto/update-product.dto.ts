@@ -1,6 +1,7 @@
-import { PartialType, OmitType } from '@nestjs/mapped-types';
+import { PartialType, OmitType } from '@nestjs/swagger';
 import { IsOptional, IsArray, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
+import { ApiPropertyOptional } from '@nestjs/swagger';
 import { CreateProductDto } from './create-product.dto';
 import { UpsertVariantDto } from './upsert-variant.dto';
 
@@ -17,6 +18,7 @@ import { UpsertVariantDto } from './upsert-variant.dto';
 export class UpdateProductDto extends PartialType(
   OmitType(CreateProductDto, ['variants'] as const),
 ) {
+  @ApiPropertyOptional({ description: 'Variants to upsert (with id = update, without id = create)', type: () => UpsertVariantDto, isArray: true })
   @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })

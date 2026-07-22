@@ -18,8 +18,6 @@ export interface CollectionRules {
     createdAfter?: string;
     /** Only products with active discounts */
     hasDiscount?: boolean;
-    /** Minimum sales count */
-    minSales?: number;
     /** Only featured products */
     isFeatured?: boolean;
     /** Product status filter */

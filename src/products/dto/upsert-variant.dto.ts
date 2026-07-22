@@ -1,5 +1,6 @@
 import { IsOptional, IsInt } from 'class-validator';
 import { Type } from 'class-transformer';
+import { ApiPropertyOptional } from '@nestjs/swagger';
 import { CreateVariantDto } from './create-variant.dto';
 
 /**
@@ -13,6 +14,7 @@ import { CreateVariantDto } from './create-variant.dto';
  * or hard-deleted (if safe).
  */
 export class UpsertVariantDto extends CreateVariantDto {
+  @ApiPropertyOptional({ description: 'Variant ID (include to update, omit to create new)', example: 42 })
   @IsOptional()
   @Type(() => Number)
   @IsInt({ message: 'Variant id must be an integer' })

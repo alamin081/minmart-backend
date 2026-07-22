@@ -1,13 +1,8 @@
 import {
-  Controller,
-  Get,
-  Patch,
-  Param,
-  Body,
-  Query,
-  ParseIntPipe,
-  UseGuards,
+  Controller, Get, Patch, Param, Body, Query,
+  ParseIntPipe, UseGuards,
 } from '@nestjs/common';
+import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam, ApiQuery } from '@nestjs/swagger';
 import { UsersService } from './users.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { UpdateUserStatusDto } from './dto/update-user-status.dto';
@@ -17,7 +12,10 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Role } from '../common/enums/role.enum';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
+import { ApiStandardErrors } from '../common/swagger';
 
+@ApiTags('Users')
+@ApiBearerAuth('access-token')
 @Controller('users')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
@@ -25,11 +23,15 @@ export class UsersController {
   // ─── Own Profile ─────────────────────────────────────────────
 
   @Get('profile')
+  @ApiOperation({ summary: 'Get current user profile' })
+  @ApiStandardErrors()
   getProfile(@CurrentUser('sub') userId: number) {
     return this.usersService.getProfile(userId);
   }
 
   @Patch('profile')
+  @ApiOperation({ summary: 'Update current user profile' })
+  @ApiStandardErrors()
   updateProfile(
     @CurrentUser('sub') userId: number,
     @Body() dto: UpdateProfileDto,
@@ -42,6 +44,10 @@ export class UsersController {
   @Get()
   @UseGuards(RolesGuard)
   @Roles(Role.ADMIN, Role.MANAGER)
+  @ApiOperation({ summary: 'List all users (Admin/Manager)' })
+  @ApiQuery({ name: 'search', required: false, description: 'Search by name, email, or phone' })
+  @ApiQuery({ name: 'role', required: false, enum: Role, description: 'Filter by role' })
+  @ApiStandardErrors()
   findAll(@Query() query: PaginationQueryDto & { search?: string; role?: Role }) {
     return this.usersService.findAll(query);
   }
@@ -49,6 +55,9 @@ export class UsersController {
   @Get(':id')
   @UseGuards(RolesGuard)
   @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'Get user by ID (Admin)' })
+  @ApiParam({ name: 'id', description: 'User ID', example: 1 })
+  @ApiStandardErrors()
   findOne(@Param('id', ParseIntPipe) id: number) {
     return this.usersService.findById(id);
   }
@@ -56,6 +65,9 @@ export class UsersController {
   @Patch(':id/status')
   @UseGuards(RolesGuard)
   @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'Update user account status (Admin)' })
+  @ApiParam({ name: 'id', description: 'User ID', example: 1 })
+  @ApiStandardErrors()
   updateStatus(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateUserStatusDto,
@@ -66,6 +78,9 @@ export class UsersController {
   @Patch(':id/role')
   @UseGuards(RolesGuard)
   @Roles(Role.SUPER_ADMIN)
+  @ApiOperation({ summary: 'Update user role (Super Admin only)' })
+  @ApiParam({ name: 'id', description: 'User ID', example: 1 })
+  @ApiStandardErrors()
   updateRole(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateUserRoleDto,

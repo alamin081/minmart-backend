@@ -1,18 +1,13 @@
 import {
-  IsEnum,
-  IsOptional,
-  IsBoolean,
-  IsInt,
-  IsObject,
-  ValidateNested,
-  Min,
-  Max,
-  IsString,
+  IsEnum, IsOptional, IsBoolean, IsInt, IsObject,
+  ValidateNested, Min, Max, IsString,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { ApiPropertyOptional } from '@nestjs/swagger';
 import { LayoutType } from '../entities/homepage-layout-config.entity';
 
 export class LayoutSettingsDto {
+  @ApiPropertyOptional({ description: 'Animation type', example: 'slide', enum: ['slide', 'fade', 'zoom', 'none'] })
   @IsOptional()
   @IsString()
   @IsEnum(['slide', 'fade', 'zoom', 'none'], {
@@ -20,16 +15,19 @@ export class LayoutSettingsDto {
   })
   animation_type?: 'slide' | 'fade' | 'zoom' | 'none';
 
+  @ApiPropertyOptional({ description: 'Enable auto-play', example: true })
   @IsOptional()
   @IsBoolean()
   auto_play?: boolean;
 
+  @ApiPropertyOptional({ description: 'Transition speed in ms', example: 3000, minimum: 500, maximum: 20000 })
   @IsOptional()
   @IsInt()
   @Min(500)
   @Max(20000)
   transition_speed?: number;
 
+  @ApiPropertyOptional({ description: 'Gap between items', example: 'medium', enum: ['none', 'small', 'medium', 'large'] })
   @IsOptional()
   @IsString()
   @IsEnum(['none', 'small', 'medium', 'large'], {
@@ -37,6 +35,7 @@ export class LayoutSettingsDto {
   })
   gap?: 'none' | 'small' | 'medium' | 'large';
 
+  @ApiPropertyOptional({ description: 'Border radius style', example: 'rounded-lg', enum: ['none', 'rounded', 'rounded-lg', 'rounded-2xl', 'rounded-full'] })
   @IsOptional()
   @IsString()
   @IsEnum(['none', 'rounded', 'rounded-lg', 'rounded-2xl', 'rounded-full'], {
@@ -44,6 +43,7 @@ export class LayoutSettingsDto {
   })
   border_radius?: 'none' | 'rounded' | 'rounded-lg' | 'rounded-2xl' | 'rounded-full';
 
+  @ApiPropertyOptional({ description: 'Vertical padding', example: 'py-4', enum: ['none', 'py-2', 'py-4', 'py-6'] })
   @IsOptional()
   @IsString()
   @IsEnum(['none', 'py-2', 'py-4', 'py-6'], {
@@ -51,6 +51,7 @@ export class LayoutSettingsDto {
   })
   padding_y?: 'none' | 'py-2' | 'py-4' | 'py-6';
 
+  @ApiPropertyOptional({ description: 'Mobile display behavior', example: 'scroll', enum: ['stack', 'scroll', 'hide_secondary'] })
   @IsOptional()
   @IsString()
   @IsEnum(['stack', 'scroll', 'hide_secondary'], {
@@ -60,16 +61,19 @@ export class LayoutSettingsDto {
 }
 
 export class UpdateLayoutConfigDto {
+  @ApiPropertyOptional({ description: 'Layout display type', example: LayoutType.CAROUSEL, enum: LayoutType })
   @IsOptional()
   @IsEnum(LayoutType, {
     message: 'Invalid layout_type value',
   })
   layout_type?: LayoutType;
 
+  @ApiPropertyOptional({ description: 'Whether layout is active', example: true })
   @IsOptional()
   @IsBoolean()
   is_active?: boolean;
 
+  @ApiPropertyOptional({ description: 'Layout display settings', type: () => LayoutSettingsDto })
   @IsOptional()
   @IsObject()
   @ValidateNested()

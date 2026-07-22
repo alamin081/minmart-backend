@@ -36,6 +36,12 @@ export class Collection {
   @Column({ type: 'varchar', length: 500, nullable: true })
   image_url: string;
 
+  @Column({ type: 'bytea', nullable: true })
+  image_data: Buffer;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  mime_type: string;
+
   @Column({ type: 'boolean', default: true })
   is_active: boolean;
 
