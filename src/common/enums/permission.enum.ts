@@ -73,6 +73,11 @@ export enum Permission {
   BANNERS_READ = 'banners:read',
   BANNERS_UPDATE = 'banners:update',
   BANNERS_DELETE = 'banners:delete',
+
+  // Product Display
+  PRODUCT_DISPLAY_READ = 'product_display:read',
+  PRODUCT_DISPLAY_MANAGE = 'product_display:manage',
+  PRODUCT_DISPLAY_TEMPLATE_MANAGE = 'product_display:template_manage',
 }
 
 /**
@@ -131,6 +136,10 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     Permission.BANNERS_READ,
     Permission.BANNERS_UPDATE,
     Permission.BANNERS_DELETE,
+    // Product Display
+    Permission.PRODUCT_DISPLAY_READ,
+    Permission.PRODUCT_DISPLAY_MANAGE,
+    Permission.PRODUCT_DISPLAY_TEMPLATE_MANAGE,
   ],
 
   [Role.MANAGER]: [
@@ -147,6 +156,9 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     Permission.COUPONS_VALIDATE,
     Permission.REVIEWS_READ,
     Permission.NOTIFICATIONS_READ,
+    // Product Display
+    Permission.PRODUCT_DISPLAY_READ,
+    Permission.PRODUCT_DISPLAY_MANAGE,
   ],
 
   [Role.DELIVERY_AGENT]: [

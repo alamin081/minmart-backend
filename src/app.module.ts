@@ -49,6 +49,7 @@ import { CollectionsModule } from './collections/collections.module';
 import { LocationModule } from './location/location.module';
 import { PromoBannersModule } from './promo-banners/promo-banners.module';
 import { HomepageLayoutsModule } from './homepage-layouts/homepage-layouts.module';
+import { ProductDisplayModule } from './product-display/product-display.module';
 
 @Module({
   imports: [
@@ -142,6 +143,7 @@ import { HomepageLayoutsModule } from './homepage-layouts/homepage-layouts.modul
     LocationModule,
     PromoBannersModule,
     HomepageLayoutsModule,
+    ProductDisplayModule,
   ],
   providers: [
     // Global JWT Auth Guard — applies to ALL routes, use @Public() to skip
