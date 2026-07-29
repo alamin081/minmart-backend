@@ -45,7 +45,13 @@ export class ProductDisplayConfig {
   @Column({ type: 'boolean', default: false })
   is_custom: boolean;
 
-  /** Override visible_fields — merged with template's when is_custom = false */
+  /**
+   * @deprecated Derive visibility from layout_config.sections instead.
+   * Deprecated: derive visibility from layout_config.sections instead.
+   * Retained for backward compatibility — will be dropped in a future migration.
+   *
+   * Override visible_fields — merged with template's when is_custom = false
+   */
   @Column({ type: 'jsonb', nullable: true })
   visible_fields: Record<string, boolean> | null;
 

@@ -27,6 +27,10 @@ export class ProductTypeTemplate {
   product_type: string;
 
   /**
+   * @deprecated Derive visibility from layout_config.sections instead.
+   * Deprecated: derive visibility from layout_config.sections instead.
+   * Retained for backward compatibility — will be dropped in a future migration.
+   *
    * Map of field_key → boolean. true = visible on storefront.
    * e.g. { "brand": true, "ingredients": true, "fragrance": false }
    */

@@ -70,19 +70,27 @@ export class ProductDisplaySeederService implements OnModuleInit {
 
       await queryRunner.query(`INSERT INTO "product_type_templates" ("name", "product_type", "visible_fields", "layout_config", "card_config") VALUES
       ('Default Template', 'default',
-       '${JSON.stringify({
-         description: true,
-       })}',
+       '{}',
        '${JSON.stringify({
          sections: [
-           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Highlights', order: 0,
+           { key: 'media', type: 'FIELD_LIST', title: 'Media', order: 0,
+             fields: ['gallery'] },
+           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Highlights', order: 1,
              fields: ['brand', 'key_features', 'quantity_unit', 'country_of_origin'] },
-           { key: 'description', type: 'FIELD_LIST', title: 'Description', order: 1,
+           { key: 'pricing', type: 'FIELD_LIST', title: 'Pricing', order: 2,
+             fields: ['price', 'compare_at_price'] },
+           { key: 'description', type: 'FIELD_LIST', title: 'Description', order: 3,
              fields: ['description'] },
-           { key: 'compliance', type: 'FIELD_LIST', title: 'Compliance & Legal', order: 2,
-             fields: ['bsti_approved', 'halal_certified', 'made_in_bangladesh', 'vat_applicable'] },
-           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Manufacturer', order: 3,
+           { key: 'specifications', type: 'FIELD_LIST', title: 'Specifications', order: 4,
+             fields: ['packaging_type', 'variant_attributes'] },
+           { key: 'compliance', type: 'FIELD_LIST', title: 'Compliance & Legal', order: 5,
+             fields: ['bsti_approved', 'made_in_bangladesh', 'vat_applicable'] },
+           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Manufacturer', order: 6,
              fields: ['manufacturer_info', 'seller_info', 'disclaimer', 'customer_care_details'] },
+           { key: 'reviews', type: 'FIELD_LIST', title: 'Ratings & Reviews', order: 7,
+             fields: ['average_rating', 'total_reviews'] },
+           { key: 'additional', type: 'FIELD_LIST', title: 'Additional Information', order: 8,
+             fields: ['category', 'tags', 'product_type', 'barcode'] },
          ]
        })}',
        '${JSON.stringify({
@@ -93,21 +101,29 @@ export class ProductDisplaySeederService implements OnModuleInit {
 
       await queryRunner.query(`INSERT INTO "product_type_templates" ("name", "product_type", "visible_fields", "layout_config", "card_config") VALUES
       ('Food & Grocery', 'food',
-       '${JSON.stringify({
-         description: true,
-       })}',
+       '{}',
        '${JSON.stringify({
          sections: [
-           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Highlights', order: 0,
-             fields: ['brand', 'key_features', 'quantity_unit', 'packaging_type', 'shelf_life', 'country_of_origin'] },
-           { key: 'ingredients', type: 'FIELD_LIST', title: 'Ingredients', order: 1,
-             fields: ['ingredients'] },
-           { key: 'description', type: 'FIELD_LIST', title: 'Description', order: 2,
+           { key: 'media', type: 'FIELD_LIST', title: 'Media', order: 0,
+             fields: ['gallery'] },
+           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Highlights', order: 1,
+             fields: ['brand', 'key_features', 'quantity_unit', 'country_of_origin'] },
+           { key: 'pricing', type: 'FIELD_LIST', title: 'Pricing', order: 2,
+             fields: ['price', 'compare_at_price'] },
+           { key: 'description', type: 'FIELD_LIST', title: 'Description', order: 3,
              fields: ['description'] },
-           { key: 'compliance', type: 'FIELD_LIST', title: 'Certifications', order: 3,
+           { key: 'specifications', type: 'FIELD_LIST', title: 'Specifications', order: 4,
+             fields: ['packaging_type', 'shelf_life'] },
+           { key: 'ingredients_usage', type: 'FIELD_LIST', title: 'Ingredients', order: 5,
+             fields: ['ingredients'] },
+           { key: 'compliance', type: 'FIELD_LIST', title: 'Certifications', order: 6,
              fields: ['halal_certified', 'bsti_approved', 'made_in_bangladesh', 'vat_applicable'] },
-           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Manufacturer', order: 4,
-             fields: ['manufacturer_info', 'seller_info', 'disclaimer'] },
+           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Manufacturer', order: 7,
+             fields: ['manufacturer_info', 'seller_info', 'disclaimer', 'customer_care_details'] },
+           { key: 'reviews', type: 'FIELD_LIST', title: 'Ratings & Reviews', order: 8,
+             fields: ['average_rating', 'total_reviews'] },
+           { key: 'additional', type: 'FIELD_LIST', title: 'Additional Information', order: 9,
+             fields: ['category', 'tags', 'product_type', 'barcode'] },
          ]
        })}',
        '${JSON.stringify({
@@ -118,21 +134,29 @@ export class ProductDisplaySeederService implements OnModuleInit {
 
       await queryRunner.query(`INSERT INTO "product_type_templates" ("name", "product_type", "visible_fields", "layout_config", "card_config") VALUES
       ('Beverages', 'beverage',
-       '${JSON.stringify({
-         description: true,
-       })}',
+       '{}',
        '${JSON.stringify({
          sections: [
-           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Highlights', order: 0,
-             fields: ['brand', 'key_features', 'quantity_unit', 'packaging_type', 'shelf_life', 'country_of_origin'] },
-           { key: 'ingredients', type: 'FIELD_LIST', title: 'Ingredients', order: 1,
-             fields: ['ingredients'] },
-           { key: 'description', type: 'FIELD_LIST', title: 'Description', order: 2,
+           { key: 'media', type: 'FIELD_LIST', title: 'Media', order: 0,
+             fields: ['gallery'] },
+           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Highlights', order: 1,
+             fields: ['brand', 'key_features', 'quantity_unit', 'country_of_origin'] },
+           { key: 'pricing', type: 'FIELD_LIST', title: 'Pricing', order: 2,
+             fields: ['price', 'compare_at_price'] },
+           { key: 'description', type: 'FIELD_LIST', title: 'Description', order: 3,
              fields: ['description'] },
-           { key: 'compliance', type: 'FIELD_LIST', title: 'Certifications', order: 3,
+           { key: 'specifications', type: 'FIELD_LIST', title: 'Specifications', order: 4,
+             fields: ['packaging_type', 'shelf_life'] },
+           { key: 'ingredients_usage', type: 'FIELD_LIST', title: 'Ingredients', order: 5,
+             fields: ['ingredients'] },
+           { key: 'compliance', type: 'FIELD_LIST', title: 'Certifications', order: 6,
              fields: ['halal_certified', 'bsti_approved', 'made_in_bangladesh', 'vat_applicable'] },
-           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Manufacturer', order: 4,
-             fields: ['manufacturer_info', 'seller_info', 'disclaimer'] },
+           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Manufacturer', order: 7,
+             fields: ['manufacturer_info', 'seller_info', 'disclaimer', 'customer_care_details'] },
+           { key: 'reviews', type: 'FIELD_LIST', title: 'Ratings & Reviews', order: 8,
+             fields: ['average_rating', 'total_reviews'] },
+           { key: 'additional', type: 'FIELD_LIST', title: 'Additional Information', order: 9,
+             fields: ['category', 'tags', 'product_type', 'barcode'] },
          ]
        })}',
        '${JSON.stringify({
@@ -143,19 +167,27 @@ export class ProductDisplaySeederService implements OnModuleInit {
 
       await queryRunner.query(`INSERT INTO "product_type_templates" ("name", "product_type", "visible_fields", "layout_config", "card_config") VALUES
       ('Electronics', 'electronics',
-       '${JSON.stringify({
-         description: true,
-       })}',
+       '{}',
        '${JSON.stringify({
          sections: [
-           { key: 'highlights', type: 'FIELD_LIST', title: 'Key Specifications', order: 0,
-             fields: ['brand', 'model_name', 'key_features', 'variant_attributes'] },
-           { key: 'description', type: 'FIELD_LIST', title: 'Description', order: 1,
+           { key: 'media', type: 'FIELD_LIST', title: 'Media', order: 0,
+             fields: ['gallery'] },
+           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Highlights', order: 1,
+             fields: ['brand', 'key_features', 'quantity_unit', 'country_of_origin'] },
+           { key: 'pricing', type: 'FIELD_LIST', title: 'Pricing', order: 2,
+             fields: ['price', 'compare_at_price'] },
+           { key: 'description', type: 'FIELD_LIST', title: 'Description', order: 3,
              fields: ['description'] },
-           { key: 'compliance', type: 'FIELD_LIST', title: 'Compliance & Certification', order: 2,
-             fields: ['bsti_approved', 'vat_applicable', 'country_of_origin'] },
-           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Support', order: 3,
+           { key: 'specifications', type: 'FIELD_LIST', title: 'Key Specifications', order: 4,
+             fields: ['model_name', 'variant_attributes'] },
+           { key: 'compliance', type: 'FIELD_LIST', title: 'Compliance & Certification', order: 5,
+             fields: ['bsti_approved', 'made_in_bangladesh', 'vat_applicable'] },
+           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Support', order: 6,
              fields: ['manufacturer_info', 'seller_info', 'customer_care_details', 'disclaimer'] },
+           { key: 'reviews', type: 'FIELD_LIST', title: 'Ratings & Reviews', order: 7,
+             fields: ['average_rating', 'total_reviews'] },
+           { key: 'additional', type: 'FIELD_LIST', title: 'Additional Information', order: 8,
+             fields: ['category', 'tags', 'product_type', 'barcode'] },
          ]
        })}',
        '${JSON.stringify({
@@ -166,23 +198,29 @@ export class ProductDisplaySeederService implements OnModuleInit {
 
       await queryRunner.query(`INSERT INTO "product_type_templates" ("name", "product_type", "visible_fields", "layout_config", "card_config") VALUES
       ('Cosmetics & Beauty', 'cosmetics',
-       '${JSON.stringify({
-         description: true,
-       })}',
+       '{}',
        '${JSON.stringify({
          sections: [
-           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Details', order: 0,
-             fields: ['brand', 'key_features', 'fragrance', 'item_form', 'is_hypoallergenic', 'quantity_unit'] },
-           { key: 'usage', type: 'FIELD_LIST', title: 'How to Use', order: 1,
-             fields: ['usage_instruction'] },
-           { key: 'ingredients', type: 'FIELD_LIST', title: 'Ingredients', order: 2,
-             fields: ['ingredients'] },
+           { key: 'media', type: 'FIELD_LIST', title: 'Media', order: 0,
+             fields: ['gallery'] },
+           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Details', order: 1,
+             fields: ['brand', 'key_features', 'quantity_unit', 'country_of_origin'] },
+           { key: 'pricing', type: 'FIELD_LIST', title: 'Pricing', order: 2,
+             fields: ['price', 'compare_at_price'] },
            { key: 'description', type: 'FIELD_LIST', title: 'Description', order: 3,
              fields: ['description'] },
-           { key: 'compliance', type: 'FIELD_LIST', title: 'Safety & Compliance', order: 4,
-             fields: ['bsti_approved', 'made_in_bangladesh', 'shelf_life', 'country_of_origin'] },
-           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Manufacturer', order: 5,
-             fields: ['manufacturer_info', 'seller_info', 'disclaimer'] },
+           { key: 'specifications', type: 'FIELD_LIST', title: 'Specifications', order: 4,
+             fields: ['fragrance', 'item_form', 'shelf_life'] },
+           { key: 'ingredients_usage', type: 'FIELD_LIST', title: 'Ingredients & Usage', order: 5,
+             fields: ['ingredients', 'usage_instruction', 'is_hypoallergenic'] },
+           { key: 'compliance', type: 'FIELD_LIST', title: 'Safety & Compliance', order: 6,
+             fields: ['bsti_approved', 'made_in_bangladesh', 'vat_applicable'] },
+           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Manufacturer', order: 7,
+             fields: ['manufacturer_info', 'seller_info', 'disclaimer', 'customer_care_details'] },
+           { key: 'reviews', type: 'FIELD_LIST', title: 'Ratings & Reviews', order: 8,
+             fields: ['average_rating', 'total_reviews'] },
+           { key: 'additional', type: 'FIELD_LIST', title: 'Additional Information', order: 9,
+             fields: ['category', 'tags', 'product_type', 'barcode'] },
          ]
        })}',
        '${JSON.stringify({
@@ -193,23 +231,29 @@ export class ProductDisplaySeederService implements OnModuleInit {
 
       await queryRunner.query(`INSERT INTO "product_type_templates" ("name", "product_type", "visible_fields", "layout_config", "card_config") VALUES
       ('Medicine & Health', 'medicine',
-       '${JSON.stringify({
-         description: true,
-       })}',
+       '{}',
        '${JSON.stringify({
          sections: [
-           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Information', order: 0,
-             fields: ['brand', 'key_features', 'item_form', 'quantity_unit', 'shelf_life'] },
-           { key: 'usage', type: 'FIELD_LIST', title: 'Dosage & Usage', order: 1,
-             fields: ['usage_instruction'] },
-           { key: 'ingredients', type: 'FIELD_LIST', title: 'Composition', order: 2,
-             fields: ['ingredients'] },
+           { key: 'media', type: 'FIELD_LIST', title: 'Media', order: 0,
+             fields: ['gallery'] },
+           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Information', order: 1,
+             fields: ['brand', 'key_features', 'quantity_unit', 'country_of_origin'] },
+           { key: 'pricing', type: 'FIELD_LIST', title: 'Pricing', order: 2,
+             fields: ['price', 'compare_at_price'] },
            { key: 'description', type: 'FIELD_LIST', title: 'Description', order: 3,
              fields: ['description'] },
-           { key: 'compliance', type: 'FIELD_LIST', title: 'Compliance', order: 4,
-             fields: ['bsti_approved', 'country_of_origin', 'vat_applicable'] },
-           { key: 'seller', type: 'FIELD_LIST', title: 'Manufacturer & Seller', order: 5,
+           { key: 'specifications', type: 'FIELD_LIST', title: 'Specifications', order: 4,
+             fields: ['item_form', 'shelf_life'] },
+           { key: 'ingredients_usage', type: 'FIELD_LIST', title: 'Composition & Dosage', order: 5,
+             fields: ['ingredients', 'usage_instruction'] },
+           { key: 'compliance', type: 'FIELD_LIST', title: 'Compliance', order: 6,
+             fields: ['bsti_approved', 'made_in_bangladesh', 'vat_applicable'] },
+           { key: 'seller', type: 'FIELD_LIST', title: 'Manufacturer & Seller', order: 7,
              fields: ['manufacturer_info', 'seller_info', 'customer_care_details', 'disclaimer'] },
+           { key: 'reviews', type: 'FIELD_LIST', title: 'Ratings & Reviews', order: 8,
+             fields: ['average_rating', 'total_reviews'] },
+           { key: 'additional', type: 'FIELD_LIST', title: 'Additional Information', order: 9,
+             fields: ['category', 'tags', 'product_type', 'barcode'] },
          ]
        })}',
        '${JSON.stringify({
@@ -220,17 +264,27 @@ export class ProductDisplaySeederService implements OnModuleInit {
 
       await queryRunner.query(`INSERT INTO "product_type_templates" ("name", "product_type", "visible_fields", "layout_config", "card_config") VALUES
       ('Fashion & Apparel', 'fashion',
-       '${JSON.stringify({
-         description: true,
-       })}',
+       '{}',
        '${JSON.stringify({
          sections: [
-           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Details', order: 0,
-             fields: ['brand', 'key_features', 'material_type_free', 'variant_attributes', 'country_of_origin'] },
-           { key: 'description', type: 'FIELD_LIST', title: 'Description', order: 1,
+           { key: 'media', type: 'FIELD_LIST', title: 'Media', order: 0,
+             fields: ['gallery'] },
+           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Details', order: 1,
+             fields: ['brand', 'key_features', 'quantity_unit', 'country_of_origin'] },
+           { key: 'pricing', type: 'FIELD_LIST', title: 'Pricing', order: 2,
+             fields: ['price', 'compare_at_price'] },
+           { key: 'description', type: 'FIELD_LIST', title: 'Description', order: 3,
              fields: ['description'] },
-           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Manufacturer', order: 2,
-             fields: ['manufacturer_info', 'seller_info', 'disclaimer'] },
+           { key: 'specifications', type: 'FIELD_LIST', title: 'Specifications', order: 4,
+             fields: ['material_type_free', 'variant_attributes'] },
+           { key: 'compliance', type: 'FIELD_LIST', title: 'Compliance', order: 5,
+             fields: ['bsti_approved', 'made_in_bangladesh', 'vat_applicable'] },
+           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Manufacturer', order: 6,
+             fields: ['manufacturer_info', 'seller_info', 'disclaimer', 'customer_care_details'] },
+           { key: 'reviews', type: 'FIELD_LIST', title: 'Ratings & Reviews', order: 7,
+             fields: ['average_rating', 'total_reviews'] },
+           { key: 'additional', type: 'FIELD_LIST', title: 'Additional Information', order: 8,
+             fields: ['category', 'tags', 'product_type', 'barcode'] },
          ]
        })}',
        '${JSON.stringify({
@@ -241,23 +295,29 @@ export class ProductDisplaySeederService implements OnModuleInit {
 
       await queryRunner.query(`INSERT INTO "product_type_templates" ("name", "product_type", "visible_fields", "layout_config", "card_config") VALUES
       ('Baby & Kids', 'baby',
-       '${JSON.stringify({
-         description: true,
-       })}',
+       '{}',
        '${JSON.stringify({
          sections: [
-           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Details', order: 0,
-             fields: ['brand', 'key_features', 'is_hypoallergenic', 'quantity_unit', 'shelf_life', 'country_of_origin'] },
-           { key: 'usage', type: 'FIELD_LIST', title: 'Usage Instructions', order: 1,
-             fields: ['usage_instruction'] },
-           { key: 'ingredients', type: 'FIELD_LIST', title: 'Ingredients', order: 2,
-             fields: ['ingredients'] },
+           { key: 'media', type: 'FIELD_LIST', title: 'Media', order: 0,
+             fields: ['gallery'] },
+           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Details', order: 1,
+             fields: ['brand', 'key_features', 'quantity_unit', 'country_of_origin'] },
+           { key: 'pricing', type: 'FIELD_LIST', title: 'Pricing', order: 2,
+             fields: ['price', 'compare_at_price'] },
            { key: 'description', type: 'FIELD_LIST', title: 'Description', order: 3,
              fields: ['description'] },
-           { key: 'compliance', type: 'FIELD_LIST', title: 'Safety & Compliance', order: 4,
+           { key: 'specifications', type: 'FIELD_LIST', title: 'Specifications', order: 4,
+             fields: ['shelf_life'] },
+           { key: 'ingredients_usage', type: 'FIELD_LIST', title: 'Ingredients & Usage', order: 5,
+             fields: ['ingredients', 'usage_instruction', 'is_hypoallergenic'] },
+           { key: 'compliance', type: 'FIELD_LIST', title: 'Safety & Compliance', order: 6,
              fields: ['bsti_approved', 'made_in_bangladesh', 'vat_applicable'] },
-           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Manufacturer', order: 5,
-             fields: ['manufacturer_info', 'seller_info', 'disclaimer'] },
+           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Manufacturer', order: 7,
+             fields: ['manufacturer_info', 'seller_info', 'disclaimer', 'customer_care_details'] },
+           { key: 'reviews', type: 'FIELD_LIST', title: 'Ratings & Reviews', order: 8,
+             fields: ['average_rating', 'total_reviews'] },
+           { key: 'additional', type: 'FIELD_LIST', title: 'Additional Information', order: 9,
+             fields: ['category', 'tags', 'product_type', 'barcode'] },
          ]
        })}',
        '${JSON.stringify({
@@ -268,23 +328,29 @@ export class ProductDisplaySeederService implements OnModuleInit {
 
       await queryRunner.query(`INSERT INTO "product_type_templates" ("name", "product_type", "visible_fields", "layout_config", "card_config") VALUES
       ('Cleaning & Household', 'cleaning',
-       '${JSON.stringify({
-         description: true,
-       })}',
+       '{}',
        '${JSON.stringify({
          sections: [
-           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Details', order: 0,
-             fields: ['brand', 'key_features', 'quantity_unit', 'packaging_type', 'country_of_origin'] },
-           { key: 'usage', type: 'FIELD_LIST', title: 'How to Use', order: 1,
-             fields: ['usage_instruction'] },
-           { key: 'ingredients', type: 'FIELD_LIST', title: 'Ingredients', order: 2,
-             fields: ['ingredients'] },
+           { key: 'media', type: 'FIELD_LIST', title: 'Media', order: 0,
+             fields: ['gallery'] },
+           { key: 'highlights', type: 'FIELD_LIST', title: 'Product Details', order: 1,
+             fields: ['brand', 'key_features', 'quantity_unit', 'country_of_origin'] },
+           { key: 'pricing', type: 'FIELD_LIST', title: 'Pricing', order: 2,
+             fields: ['price', 'compare_at_price'] },
            { key: 'description', type: 'FIELD_LIST', title: 'Description', order: 3,
              fields: ['description'] },
-           { key: 'compliance', type: 'FIELD_LIST', title: 'Compliance', order: 4,
+           { key: 'specifications', type: 'FIELD_LIST', title: 'Specifications', order: 4,
+             fields: ['packaging_type'] },
+           { key: 'ingredients_usage', type: 'FIELD_LIST', title: 'Ingredients & Usage', order: 5,
+             fields: ['ingredients', 'usage_instruction'] },
+           { key: 'compliance', type: 'FIELD_LIST', title: 'Compliance', order: 6,
              fields: ['bsti_approved', 'made_in_bangladesh', 'vat_applicable'] },
-           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Manufacturer', order: 5,
-             fields: ['manufacturer_info', 'seller_info', 'disclaimer'] },
+           { key: 'seller', type: 'FIELD_LIST', title: 'Seller & Manufacturer', order: 7,
+             fields: ['manufacturer_info', 'seller_info', 'disclaimer', 'customer_care_details'] },
+           { key: 'reviews', type: 'FIELD_LIST', title: 'Ratings & Reviews', order: 8,
+             fields: ['average_rating', 'total_reviews'] },
+           { key: 'additional', type: 'FIELD_LIST', title: 'Additional Information', order: 9,
+             fields: ['category', 'tags', 'product_type', 'barcode'] },
          ]
        })}',
        '${JSON.stringify({

@@ -95,9 +95,13 @@ export class ProductDisplayController {
   @Get('product/:productId')
   @ApiOperation({ summary: 'Get resolved display config for a product (public — used by admin editor AND storefront)' })
   @ApiParam({ name: 'productId', description: 'Product ID', example: 1 })
+  @ApiQuery({ name: 'mode', required: false, description: 'Pass "admin" to resolve ALL field values for live preview', example: 'admin' })
   @ApiStandardErrors()
-  getResolvedDisplay(@Param('productId', ParseIntPipe) productId: number) {
-    return this.displayService.resolveDisplay(productId);
+  getResolvedDisplay(
+    @Param('productId', ParseIntPipe) productId: number,
+    @Query('mode') mode?: string,
+  ) {
+    return this.displayService.resolveDisplay(productId, mode);
   }
 
   @Put('product/:productId')

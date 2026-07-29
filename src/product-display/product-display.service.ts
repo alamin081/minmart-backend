@@ -134,8 +134,11 @@ export class ProductDisplayService {
    *   1. Custom override (is_custom = true) → use as-is
    *   2. Template for product.product_type + partial override merge
    *   3. GLOBAL_DEFAULT_TEMPLATE (product_type = 'default')
+   *
+   * @param mode  'admin' → resolve ALL field values (for live preview toggles)
+   *              undefined → resolve only fields listed in layout sections (public perf)
    */
-  async resolveDisplay(productId: number) {
+  async resolveDisplay(productId: number, mode?: string) {
     const product = await this.productRepo.findOne({
       where: { id: productId },
       relations: ['category', 'brand', 'tags', 'variants', 'variants.attribute_values', 'variants.attribute_values.attribute_value', 'images'],
@@ -152,10 +155,10 @@ export class ProductDisplayService {
       const customAttrs = await this.customAttrRepo.find({ where: { product_id: productId } });
       return this.buildRenderPayload(
         product,
-        override.visible_fields || {},
         override.layout_config || { sections: [] },
         override.card_config || {},
         customAttrs,
+        mode,
       );
     }
 
@@ -174,31 +177,34 @@ export class ProductDisplayService {
     // Should never happen if seed ran, but safety net
     if (!template) {
       this.logger.error('GLOBAL_DEFAULT_TEMPLATE missing! Check migration seed.');
-      return this.buildRenderPayload(product, {}, { sections: [] }, {}, []);
+      return this.buildRenderPayload(product, { sections: [] }, {}, [], mode);
     }
 
-    // Merge override fields on top of template (if override exists but is_custom = false)
-    const visible_fields = { ...template.visible_fields, ...(override?.visible_fields ?? {}) };
+    // Merge: override layout_config takes precedence over template
     const layout_config = override?.layout_config ?? template.layout_config;
     const card_config = { ...template.card_config, ...(override?.card_config ?? {}) };
 
     const customAttrs = await this.customAttrRepo.find({ where: { product_id: productId } });
 
-    return this.buildRenderPayload(product, visible_fields, layout_config, card_config, customAttrs);
+    return this.buildRenderPayload(product, layout_config, card_config, customAttrs, mode);
   }
 
   /**
    * Build the final render payload from resolved config + actual product data.
    *
-   * Maps each field_key to its actual value from the product, variant, or custom attributes.
-   * Filters out null/empty values, removes empty sections, and flags duplicate labels.
+   * Visibility is now derived from layout_config.sections[].fields —
+   * a field is visible if and only if it appears in some section's fields array.
+   *
+   * When mode === 'admin', ALL known field values are resolved regardless of
+   * section membership so the frontend editor can toggle fields on/off without
+   * a round-trip.
    */
   private async buildRenderPayload(
     product: Product,
-    visibleFields: Record<string, boolean>,
     layoutConfig: Record<string, any>,
     cardConfig: Record<string, any>,
     customAttrs: ProductCustomAttribute[],
+    mode?: string,
   ) {
     const defaultVariant = product.variants?.[0];
     const customAttrMap = new Map(customAttrs.map((ca) => [ca.field_key, ca]));
@@ -206,6 +212,33 @@ export class ProductDisplayService {
     // Load field definitions for label lookup (used for hide_field_label detection)
     const fieldDefs = await this.fieldDefRepo.find();
     const fieldDefMap = new Map(fieldDefs.map((fd) => [fd.field_key, fd]));
+
+    // ─── Derive visible field keys from layout sections ───────────────
+    const rawSections: any[] = layoutConfig?.sections || [];
+    const sectionFieldKeys = new Set<string>(
+      rawSections
+        .filter((s: any) => s.type === 'FIELD_LIST')
+        .flatMap((s: any) => s.fields || []),
+    );
+
+    // In admin mode, resolve ALL known fields (union of field defs + custom attrs)
+    const isAdmin = mode === 'admin';
+    let keysToResolve: Set<string>;
+
+    if (isAdmin) {
+      keysToResolve = new Set<string>(fieldDefs.map((fd) => fd.field_key));
+      // Also include custom attribute keys
+      for (const ca of customAttrs) {
+        keysToResolve.add(ca.field_key);
+      }
+    } else {
+      // Public/storefront: only resolve fields that are in layout sections
+      keysToResolve = new Set(sectionFieldKeys);
+      // Also include custom attrs that were explicitly added to the product
+      for (const ca of customAttrs) {
+        keysToResolve.add(ca.field_key);
+      }
+    }
 
     // Build resolved values map
     const resolvedValues: Record<string, any> = {};
@@ -283,10 +316,8 @@ export class ProductDisplayService {
       return false;
     };
 
-    // Resolve all visible fields
-    for (const [fieldKey, isVisible] of Object.entries(visibleFields)) {
-      if (!isVisible) continue;
-
+    // Resolve field values for all keys in keysToResolve
+    for (const fieldKey of keysToResolve) {
       // SENSITIVE_FIELDS enforcement — never resolve these regardless of config
       if ((SENSITIVE_FIELDS as readonly string[]).includes(fieldKey)) continue;
 
@@ -311,22 +342,13 @@ export class ProductDisplayService {
       }
     }
 
-    // Also resolve custom attributes not yet in visibleFields (but user added them)
-    for (const ca of customAttrs) {
-      if ((SENSITIVE_FIELDS as readonly string[]).includes(ca.field_key)) continue;
-      if (!resolvedValues[ca.field_key] && ca.value) {
-        let value: any = ca.value;
-        if (ca.data_type === 'KEY_VALUE_LIST' || ca.data_type === 'LIST') {
-          try { value = JSON.parse(ca.value); } catch { /* use raw */ }
-        }
-        if (!isEmpty(value)) {
-          resolvedValues[ca.field_key] = value;
-        }
-      }
+    // ─── Derive visible_fields from sections (for backward compat in response) ───
+    const derivedVisibleFields: Record<string, boolean> = {};
+    for (const key of sectionFieldKeys) {
+      derivedVisibleFields[key] = true;
     }
 
     // ─── Section filtering: remove empty sections + add hide_field_label ───
-    const rawSections: any[] = layoutConfig?.sections || [];
     const filteredSections: any[] = [];
 
     for (const section of rawSections) {
@@ -370,7 +392,7 @@ export class ProductDisplayService {
       product_id: product.id,
       product_name: product.name,
       product_type: product.product_type,
-      visible_fields: visibleFields,
+      visible_fields: derivedVisibleFields,
       layout_config: { ...layoutConfig, sections: filteredSections },
       card_config: cardConfig,
       resolved_values: resolvedValues,
@@ -597,7 +619,7 @@ export class ProductDisplayService {
   // ═══════════════════════════════════════════════════════════════
 
   async getPreview(productId: number) {
-    return this.resolveDisplay(productId);
+    return this.resolveDisplay(productId, 'admin');
   }
 
   // ═══════════════════════════════════════════════════════════════
