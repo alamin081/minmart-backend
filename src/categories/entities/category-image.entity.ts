@@ -8,6 +8,7 @@ import {
   Index,
 } from 'typeorm';
 import { Category } from './category.entity';
+import { MediaAsset } from '../../storage/entities/media-asset.entity';
 
 @Entity('category_images')
 @Index('IDX_category_image_type', ['category', 'imageType'], { unique: true })
@@ -24,8 +25,6 @@ export class CategoryImage {
   @Column({ name: 'image_type' })
   imageType: string; // 'icon' | 'thumbnail' | 'cover_banner' | 'mobile_banner'
 
-  @Column({ name: 'image_data', type: 'bytea', nullable: true })
-  imageData: Buffer;
 
   @Column({ name: 'image_url', length: 500, nullable: true })
   imageUrl: string;
@@ -35,6 +34,14 @@ export class CategoryImage {
 
   @Column({ name: 'file_size', type: 'integer', default: 0 })
   fileSize: number;
+
+  /** Reference to the new MediaAsset record (StorageService) */
+  @ManyToOne(() => MediaAsset, { nullable: true, onDelete: 'SET NULL', eager: false })
+  @JoinColumn({ name: 'media_asset_id' })
+  mediaAsset: MediaAsset;
+
+  @Column({ name: 'media_asset_id', type: 'integer', nullable: true })
+  mediaAssetId: number;
 
   @Column({ name: 'sort_order', type: 'integer', default: 0 })
   sortOrder: number;

@@ -166,13 +166,8 @@ export class CollectionsController {
   ) {
     const collection = await this.service.getRawImage(id);
     
-    if (collection.image_data) {
-      res.set({
-        'Content-Type': collection.mime_type || 'image/jpeg',
-        'Content-Length': collection.image_data.length.toString(),
-        'Cache-Control': 'public, max-age=86400',
-      });
-      res.send(collection.image_data);
+    if (collection.image_url) {
+      res.redirect(collection.image_url);
     } else {
       throw new NotFoundException('No image data available for this collection');
     }

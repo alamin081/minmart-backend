@@ -1,3 +1,8 @@
+// Mock uuid before imports (uuid v13 is ESM-only, breaks Jest)
+jest.mock('uuid', () => ({
+  v4: () => 'test-uuid-1234',
+}));
+
 import { CategoriesService } from './categories.service';
 import { Category } from './entities/category.entity';
 

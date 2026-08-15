@@ -3,12 +3,15 @@ import {
   PrimaryGeneratedColumn,
   Column,
   OneToMany,
+  ManyToOne,
+  JoinColumn,
   CreateDateColumn,
   UpdateDateColumn,
   Index,
 } from 'typeorm';
 import { CollectionProduct } from './collection-product.entity';
 import { CollectionRules, CollectionType } from '../interfaces/collection-rules.interface';
+import { MediaAsset } from '../../storage/entities/media-asset.entity';
 
 @Entity('collections')
 export class Collection {
@@ -36,11 +39,16 @@ export class Collection {
   @Column({ type: 'varchar', length: 500, nullable: true })
   image_url: string;
 
-  @Column({ type: 'bytea', nullable: true })
-  image_data: Buffer;
-
   @Column({ type: 'varchar', length: 100, nullable: true })
   mime_type: string;
+
+  /** Reference to the new MediaAsset record (StorageService) */
+  @ManyToOne(() => MediaAsset, { nullable: true, onDelete: 'SET NULL', eager: false })
+  @JoinColumn({ name: 'media_asset_id' })
+  media_asset: MediaAsset;
+
+  @Column({ type: 'int', nullable: true })
+  media_asset_id: number;
 
   @Column({ type: 'boolean', default: true })
   is_active: boolean;

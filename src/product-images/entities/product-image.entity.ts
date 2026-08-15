@@ -9,6 +9,7 @@ import {
 } from 'typeorm';
 import { Product } from '../../products/entities/product.entity';
 import { ProductVariant } from '../../products/entities/product-variant.entity';
+import { MediaAsset } from '../../storage/entities/media-asset.entity';
 
 @Entity('product_images')
 export class ProductImage {
@@ -27,11 +28,17 @@ export class ProductImage {
   @JoinColumn({ name: 'variant_id' })
   variant: ProductVariant;
 
-  @Column({ type: 'bytea', nullable: true })
-  image_data: Buffer; // DB storage (NOW)
 
   @Column({ nullable: true })
-  image_url: string; // Cloud storage (LATER)
+  image_url: string; // Legacy — now populated from MediaAsset.url
+
+  /** Reference to the new MediaAsset record (StorageService) */
+  @ManyToOne(() => MediaAsset, { nullable: true, onDelete: 'SET NULL', eager: false })
+  @JoinColumn({ name: 'media_asset_id' })
+  media_asset: MediaAsset;
+
+  @Column({ type: 'int', nullable: true })
+  media_asset_id: number;
 
   @Column()
   mime_type: string;

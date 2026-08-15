@@ -2,34 +2,31 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ProductImage } from './entities/product-image.entity';
 import { Product } from '../products/entities/product.entity';
+import { StorageService } from '../storage/storage.service';
 
 @Injectable()
 export class ProductImagesService {
+  private readonly logger = new Logger(ProductImagesService.name);
+
   constructor(
     @InjectRepository(ProductImage)
     private readonly imageRepository: Repository<ProductImage>,
 
     @InjectRepository(Product)
     private readonly productRepository: Repository<Product>,
-  ) {
-    // 👇 Console log to check storage mode on service initialization
-    const storage = process.env.IMAGE_STORAGE;
-    const useCloud = storage === 'CLOUD';
 
-    console.log('==============================');
-    console.log('IMAGE_STORAGE:', storage);
-    console.log('useCloud:', useCloud);
-    console.log('==============================');
-  }
+    private readonly storageService: StorageService,
+  ) {}
 
   // ===============================
   // 1️⃣ Upload Product Image
-  // DB first → Cloud later
+  // Uses StorageService — no direct bytea/Buffer handling
   // ===============================
   async uploadImage(
     productId: number,
@@ -49,28 +46,22 @@ export class ProductImagesService {
       throw new BadRequestException('Image file is required');
     }
 
-    // 3. Decide storage strategy
-    const useCloud = process.env.IMAGE_STORAGE === 'CLOUD';
+    // 3. Upload via StorageService — returns MediaAsset (metadata only, no Buffer)
+    const mediaAsset = await this.storageService.upload(file.buffer, {
+      ownerType: 'product',
+      ownerId: productId,
+      mimeType: file.mimetype,
+      originalFilename: file.originalname,
+    });
 
-    let image: ProductImage;
-
-    if (useCloud) {
-      // ☁️ CLOUD STORAGE (future)
-      const imageUrl = await this.uploadToCloud(file);
-
-      image = this.imageRepository.create({
-        product,
-        image_url: imageUrl,
-        mime_type: file.mimetype,
-      });
-    } else {
-      // 🗄️ DATABASE STORAGE (current)
-      image = this.imageRepository.create({
-        product,
-        image_data: file.buffer, // 🔥 actual image saved in DB
-        mime_type: file.mimetype,
-      });
-    }
+    // 4. Create ProductImage record with MediaAsset reference
+    //    image_url is set from MediaAsset for backward compatibility
+    const image = this.imageRepository.create({
+      product,
+      media_asset_id: mediaAsset.id,
+      image_url: mediaAsset.url,
+      mime_type: file.mimetype,
+    });
 
     return this.imageRepository.save(image);
   }
@@ -85,12 +76,11 @@ export class ProductImagesService {
       },
       order: { sort_order: 'ASC', created_at: 'DESC' },
     });
-    // Strip binary data from listing response for performance
-    return images.map(({ image_data, ...rest }) => rest);
+    return images;
   }
 
   // ===============================
-  // 2.5️⃣ Find Single Image (with binary for serving)
+  // 2.5️⃣ Find Single Image (for redirect to storage URL)
   // ===============================
   async findOne(id: number): Promise<ProductImage | null> {
     return this.imageRepository.findOne({ where: { id } });
@@ -131,25 +121,15 @@ export class ProductImagesService {
       throw new NotFoundException('Image not found');
     }
 
-    // Optional: cloud cleanup
-    if (image.image_url) {
-      await this.deleteFromCloud(image.image_url);
+    // Delete from StorageService if a MediaAsset reference exists
+    if (image.media_asset_id) {
+      try {
+        await this.storageService.delete(image.media_asset_id);
+      } catch (error) {
+        this.logger.warn(`Failed to delete MediaAsset #${image.media_asset_id}: ${error}`);
+      }
     }
 
     await this.imageRepository.remove(image);
-  }
-
-  // ===============================
-  // ☁️ Cloud Upload (Placeholder)
-  // ===============================
-  private async uploadToCloud(file: Express.Multer.File): Promise<string> {
-    return `https://cdn.minmart.com/products/${Date.now()}-${file.originalname}`;
-  }
-
-  // ===============================
-  // ☁️ Cloud Delete (Optional)
-  // ===============================
-  private async deleteFromCloud(imageUrl: string): Promise<void> {
-    return;
   }
 }

@@ -11,7 +11,7 @@ import { PromoBanner, BannerTargetType, PlacementZone } from './entities/promo-b
 import { Collection } from '../collections/entities/collection.entity';
 import { Category } from '../categories/entities/category.entity';
 import { Product } from '../products/entities/product.entity';
-import { ImageStorageService } from '../common/services/image-storage.service';
+import { StorageService } from '../storage/storage.service';
 import { CreatePromoBannerDto } from './dto/create-promo-banner.dto';
 import { UpdatePromoBannerDto } from './dto/update-promo-banner.dto';
 import { QueryPromoBannerDto } from './dto/query-promo-banner.dto';
@@ -35,7 +35,7 @@ export class PromoBannersService {
     @InjectRepository(Product)
     private readonly productRepo: Repository<Product>,
 
-    private readonly imageStorage: ImageStorageService,
+    private readonly storageService: StorageService,
     private readonly dataSource: DataSource,
   ) {}
 
@@ -78,14 +78,19 @@ export class PromoBannersService {
       updated_by: userId,
     };
 
-    // 4. Handle image upload via shared ImageStorageService
+    // 4. Handle image upload via StorageService
     if (file) {
-      const imageResult = await this.imageStorage.uploadImage(file);
-      bannerData.image_data = imageResult.image_data ?? null;
-      bannerData.image_url = imageResult.image_url ?? null;
-      bannerData.mime_type = imageResult.mime_type ?? null;
-      bannerData.file_size = imageResult.file_size ?? null;
-      bannerData.original_filename = imageResult.original_filename ?? null;
+      const mediaAsset = await this.storageService.upload(file.buffer, {
+        ownerType: 'promo_banner',
+        ownerId: 0, // Will update after save
+        mimeType: file.mimetype,
+        originalFilename: file.originalname,
+      });
+      bannerData.media_asset_id = mediaAsset.id;
+      bannerData.image_url = mediaAsset.url;
+      bannerData.mime_type = mediaAsset.mime_type;
+      bannerData.file_size = mediaAsset.size;
+      bannerData.original_filename = file.originalname;
     }
 
     const banner = this.bannerRepo.create(bannerData);
@@ -163,17 +168,26 @@ export class PromoBannersService {
 
     // 3. Handle image replacement
     if (file) {
-      // Delete old cloud image if applicable
-      if (banner.image_url) {
-        await this.imageStorage.deleteImage(banner.image_url);
+      // Delete old MediaAsset if applicable
+      if (banner.media_asset_id) {
+        try {
+          await this.storageService.delete(banner.media_asset_id);
+        } catch (err) {
+          this.logger.warn(`Failed to delete old MediaAsset #${banner.media_asset_id}: ${err}`);
+        }
       }
 
-      const imageResult = await this.imageStorage.uploadImage(file);
-      banner.image_data = imageResult.image_data ?? null;
-      banner.image_url = imageResult.image_url ?? null;
-      banner.mime_type = imageResult.mime_type ?? null;
-      banner.file_size = imageResult.file_size ?? null;
-      banner.original_filename = imageResult.original_filename ?? null;
+      const mediaAsset = await this.storageService.upload(file.buffer, {
+        ownerType: 'promo_banner',
+        ownerId: id,
+        mimeType: file.mimetype,
+        originalFilename: file.originalname,
+      });
+      banner.media_asset_id = mediaAsset.id;
+      banner.image_url = mediaAsset.url;
+      banner.mime_type = mediaAsset.mime_type;
+      banner.file_size = mediaAsset.size;
+      banner.original_filename = file.originalname;
     }
 
     banner.updated_by = userId;
@@ -226,17 +240,26 @@ export class PromoBannersService {
     const banner = await this.bannerRepo.findOne({ where: { id } });
     if (!banner) throw new NotFoundException(`Banner ${id} not found`);
 
-    // Delete old cloud image if applicable
-    if (banner.image_url) {
-      await this.imageStorage.deleteImage(banner.image_url);
+    // Delete old MediaAsset if applicable
+    if (banner.media_asset_id) {
+      try {
+        await this.storageService.delete(banner.media_asset_id);
+      } catch (err) {
+        this.logger.warn(`Failed to delete old MediaAsset #${banner.media_asset_id}: ${err}`);
+      }
     }
 
-    const imageResult = await this.imageStorage.uploadImage(file);
-    banner.image_data = imageResult.image_data ?? null;
-    banner.image_url = imageResult.image_url ?? null;
-    banner.mime_type = imageResult.mime_type ?? null;
-    banner.file_size = imageResult.file_size ?? null;
-    banner.original_filename = imageResult.original_filename ?? null;
+    const mediaAsset = await this.storageService.upload(file.buffer, {
+      ownerType: 'promo_banner',
+      ownerId: id,
+      mimeType: file.mimetype,
+      originalFilename: file.originalname,
+    });
+    banner.media_asset_id = mediaAsset.id;
+    banner.image_url = mediaAsset.url;
+    banner.mime_type = mediaAsset.mime_type;
+    banner.file_size = mediaAsset.size;
+    banner.original_filename = file.originalname;
     banner.updated_by = userId;
 
     const saved = await this.bannerRepo.save(banner);
@@ -251,16 +274,20 @@ export class PromoBannersService {
     const banner = await this.bannerRepo.findOne({ where: { id } });
     if (!banner) throw new NotFoundException(`Banner ${id} not found`);
 
-    // Delete cloud image if applicable
-    if (banner.image_url) {
-      await this.imageStorage.deleteImage(banner.image_url);
+    // Delete MediaAsset if applicable
+    if (banner.media_asset_id) {
+      try {
+        await this.storageService.delete(banner.media_asset_id);
+      } catch (err) {
+        this.logger.warn(`Failed to delete MediaAsset #${banner.media_asset_id}: ${err}`);
+      }
     }
 
-    banner.image_data = null;
     banner.image_url = null;
     banner.mime_type = null;
     banner.file_size = null;
     banner.original_filename = null;
+    banner.media_asset_id = null;
     banner.updated_by = userId;
 
     const saved = await this.bannerRepo.save(banner);
@@ -750,11 +777,7 @@ export class PromoBannersService {
   private transformBannerResponse(banner: PromoBanner): any {
     if (!banner) return null;
 
-    // Resolve image URL:
-    // - Cloud mode: image_url is already set by ImageStorageService
-    // - DB mode: image_url is null, but we know image exists if file_size > 0
-    //   In list queries, image_data is NOT selected (for performance),
-    //   so we use file_size/original_filename as indicators instead.
+    // Resolve image URL from MediaAsset.url (set during upload/migration)
     const hasImage = banner.image_url || banner.file_size || banner.original_filename;
     const resolvedImageUrl = banner.image_url
       || (hasImage ? `/api/v1/promo-banners/${banner.id}/raw` : null);

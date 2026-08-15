@@ -1,7 +1,7 @@
 import {
   Controller, Get, Post, Body, Param, Patch, Delete,
   Query, ParseIntPipe, UseGuards, UseInterceptors,
-  UploadedFile, Res,
+  UploadedFile, Res, NotFoundException,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Response } from 'express';
@@ -174,9 +174,11 @@ export class CategoriesController {
     @Res() res: Response,
   ) {
     const image = await this.service.getRawImage(categoryId, imageId);
-    res.setHeader('Content-Type', image.mimeType);
-    res.setHeader('Content-Length', image.fileSize);
-    res.send(image.imageData);
+    if (image.imageUrl) {
+      res.redirect(image.imageUrl);
+    } else {
+      throw new NotFoundException('No image data available');
+    }
   }
 
   // ─── Public: List & Tree ───────────────────────────────────

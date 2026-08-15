@@ -50,6 +50,7 @@ import { LocationModule } from './location/location.module';
 import { PromoBannersModule } from './promo-banners/promo-banners.module';
 import { HomepageLayoutsModule } from './homepage-layouts/homepage-layouts.module';
 import { ProductDisplayModule } from './product-display/product-display.module';
+import { StorageModule } from './storage/storage.module';
 
 @Module({
   imports: [
@@ -144,6 +145,7 @@ import { ProductDisplayModule } from './product-display/product-display.module';
     PromoBannersModule,
     HomepageLayoutsModule,
     ProductDisplayModule,
+    StorageModule,
   ],
   providers: [
     // Global JWT Auth Guard — applies to ALL routes, use @Public() to skip
@@ -160,6 +162,6 @@ import { ProductDisplayModule } from './product-display/product-display.module';
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
-    consumer.apply(RequestLoggerMiddleware).forRoutes('*');
+    consumer.apply(RequestLoggerMiddleware).forRoutes('{*path}');
   }
 }

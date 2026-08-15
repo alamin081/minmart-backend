@@ -13,6 +13,7 @@ import { Collection } from '../../collections/entities/collection.entity';
 import { Category } from '../../categories/entities/category.entity';
 import { Product } from '../../products/entities/product.entity';
 import { User } from '../../users/entities/user.entity';
+import { MediaAsset } from '../../storage/entities/media-asset.entity';
 
 /**
  * Placement zones for promo banners on the storefront.
@@ -58,10 +59,7 @@ export class PromoBanner {
   @Column({ type: 'varchar', length: 20, nullable: true })
   cta_color: string | null;
 
-  // ─── Image Storage (dual-mode: DB bytea / Cloud URL) ──────────
-
-  @Column({ type: 'bytea', nullable: true })
-  image_data: Buffer | null;
+  // ─── Image Storage (via StorageService / MediaAsset) ──────────
 
   @Column({ type: 'varchar', length: 500, nullable: true })
   image_url: string | null;
@@ -74,6 +72,14 @@ export class PromoBanner {
 
   @Column({ type: 'varchar', length: 255, nullable: true })
   original_filename: string | null;
+
+  /** Reference to the new MediaAsset record (StorageService) */
+  @ManyToOne(() => MediaAsset, { nullable: true, onDelete: 'SET NULL', eager: false })
+  @JoinColumn({ name: 'media_asset_id' })
+  media_asset: MediaAsset | null;
+
+  @Column({ type: 'int', nullable: true })
+  media_asset_id: number | null;
 
   // ─── Target Linking (decoupled via nullable FKs) ──────────────
 

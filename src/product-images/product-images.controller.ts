@@ -27,14 +27,8 @@ export class ProductImagesController {
     const image = await this.service.findOne(id);
     if (!image) throw new NotFoundException('Image not found');
 
-    if (image.image_data) {
-      res.set({
-        'Content-Type': image.mime_type || 'image/jpeg',
-        'Content-Length': image.image_data.length.toString(),
-        'Cache-Control': 'public, max-age=86400',
-      });
-      res.send(image.image_data);
-    } else if (image.image_url) {
+    // Redirect to the storage URL (for DATABASE provider, points to /storage/file/:key)
+    if (image.image_url) {
       res.redirect(image.image_url);
     } else {
       throw new NotFoundException('No image data available');

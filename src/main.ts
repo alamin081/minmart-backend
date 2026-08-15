@@ -38,13 +38,6 @@ async function bootstrap() {
   }));
 
   // Global validation pipe
-  app.use((req, res, next) => {
-  if (req.path.includes('restock')) {
-    console.log('--- INCOMING RESTOCK REQUEST ---');
-    console.log('Body:', req.body);
-  }
-  next();
-});
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
@@ -114,6 +107,8 @@ async function bootstrap() {
       .addTag('Location', 'Reverse geocoding and serviceability checks')
       .addTag('Promo Banners', 'Promotional banner management')
       .addTag('Homepage Layouts', 'Homepage layout zone configuration')
+      .addTag('Storage Admin', 'Storage provider configuration (Super Admin)')
+      .addTag('Storage', 'Public blob serving for DB-stored assets')
       .build();
 
     const document = SwaggerModule.createDocument(app, swaggerConfig);

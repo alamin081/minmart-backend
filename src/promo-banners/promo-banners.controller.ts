@@ -105,14 +105,7 @@ export class PromoBannersController {
     const banner = await this.service.getRawImage(id);
     if (!banner) throw new NotFoundException('Banner not found');
 
-    if (banner.image_data) {
-      res.set({
-        'Content-Type': banner.mime_type || 'image/jpeg',
-        'Content-Length': banner.image_data.length.toString(),
-        'Cache-Control': 'public, max-age=86400',
-      });
-      res.send(banner.image_data);
-    } else if (banner.image_url) {
+    if (banner.image_url) {
       res.redirect(banner.image_url);
     } else {
       throw new NotFoundException('No image data available');

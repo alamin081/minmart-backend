@@ -14,6 +14,7 @@ import { Product } from '../products/entities/product.entity';
 import { CreateCollectionDto } from './dto/create-collection.dto';
 import { UpdateCollectionDto } from './dto/update-collection.dto';
 import { CollectionRules } from './interfaces/collection-rules.interface';
+import { StorageService } from '../storage/storage.service';
 
 @Injectable()
 export class CollectionsService {
@@ -28,6 +29,7 @@ export class CollectionsService {
     private readonly productRepo: Repository<Product>,
     private readonly dataSource: DataSource,
     private readonly eventEmitter: EventEmitter2,
+    private readonly storageService: StorageService,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -384,38 +386,63 @@ export class CollectionsService {
       throw new BadRequestException('Only image files are allowed');
     }
 
-    collection.image_data = file.buffer;
-    collection.mime_type = file.mimetype;
-    // Store a simple marker URL — the actual image is served from image_data via the raw endpoint
-    collection.image_url = `/collections/${id}/image`;
+    // Delete old MediaAsset if exists
+    if (collection.media_asset_id) {
+      try {
+        await this.storageService.delete(collection.media_asset_id);
+      } catch (err) {
+        this.logger.warn(`Failed to delete old MediaAsset #${collection.media_asset_id}: ${err}`);
+      }
+    }
+
+    // Upload via StorageService
+    const mediaAsset = await this.storageService.upload(file.buffer, {
+      ownerType: 'collection',
+      ownerId: id,
+      mimeType: file.mimetype,
+      originalFilename: file.originalname,
+    });
+
+    collection.media_asset_id = mediaAsset.id;
+    collection.image_url = mediaAsset.url;
+    collection.mime_type = mediaAsset.mime_type;
 
     await this.collectionRepo.save(collection);
     this.logger.log(`Uploaded image for collection "${collection.name}"`);
 
-    // Remove the binary data before returning to avoid large payloads
-    const { image_data, ...rest } = collection;
-    return rest as Collection;
+    return collection;
   }
 
   async removeImage(id: number): Promise<Collection> {
     const collection = await this.collectionRepo.findOne({ where: { id } });
     if (!collection) throw new NotFoundException(`Collection ${id} not found`);
 
-    collection.image_data = null as any;
+    // Delete MediaAsset if exists
+    if (collection.media_asset_id) {
+      try {
+        await this.storageService.delete(collection.media_asset_id);
+      } catch (err) {
+        this.logger.warn(`Failed to delete MediaAsset #${collection.media_asset_id}: ${err}`);
+      }
+    }
+
     collection.mime_type = null as any;
     collection.image_url = null as any;
+    collection.media_asset_id = null as any;
 
     await this.collectionRepo.save(collection);
     this.logger.log(`Removed image for collection "${collection.name}"`);
 
-    const { image_data, ...rest } = collection;
-    return rest as Collection;
+    return collection;
   }
 
-  async getRawImage(id: number): Promise<{ image_data: Buffer; mime_type: string; image_url: string }> {
+  /**
+   * Fetch collection image record for redirect to storage URL.
+   */
+  async getRawImage(id: number): Promise<{ image_url: string; mime_type: string }> {
     const collection = await this.collectionRepo.findOne({
       where: { id },
-      select: ['image_data', 'mime_type', 'image_url'], // Ensure binary is fetched
+      select: ['image_url', 'mime_type'],
     });
     
     if (!collection) throw new NotFoundException(`Collection ${id} not found`);

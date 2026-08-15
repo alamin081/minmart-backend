@@ -18,6 +18,7 @@
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
+    "migrate:storage": "npx ts-node src/storage/migration/migrate-legacy-images.ts",
     "migration:run": "npx typeorm migration:run -d src/data-source.ts",
     "migration:revert": "npx typeorm migration:revert -d src/data-source.ts",
     "migration:verify": "npx ts-node scripts/verify-unit-migration.ts",
@@ -25,6 +26,8 @@
     "migration:fix": "npx ts-node scripts/fix-unit-migration.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1102.0",
+    "@aws-sdk/s3-request-presigner": "^3.1102.0",
     "@nestjs-modules/mailer": "^2.0.2",
     "@nestjs/axios": "^4.0.1",
     "@nestjs/common": "^11.0.1",

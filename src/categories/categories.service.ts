@@ -10,7 +10,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Category } from './entities/category.entity';
 import { Product } from '../products/entities/product.entity';
 import { CategoryImage } from './entities/category-image.entity';
-import { ImageStorageService } from '../common/services/image-storage.service';
+import { StorageService } from '../storage/storage.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { CategoryProductsQueryDto } from './dto/category-products-query.dto';
@@ -26,7 +26,7 @@ export class CategoriesService {
     private readonly productRepository: Repository<Product>,
     @InjectRepository(CategoryImage)
     private readonly categoryImageRepository: Repository<CategoryImage>,
-    private readonly imageStorage: ImageStorageService,
+    private readonly storageService: StorageService,
     private readonly dataSource: DataSource,
     private readonly eventEmitter: EventEmitter2,
   ) {}
@@ -1017,14 +1017,19 @@ export class CategoriesService {
       );
     }
 
-    // 2. Upload image via ImageStorageService (outside transaction)
-    const storageResult = await this.imageStorage.uploadImage(file);
+    // 2. Upload image via StorageService (outside transaction)
+    const mediaAsset = await this.storageService.upload(file.buffer, {
+      ownerType: 'category',
+      ownerId: categoryId,
+      mimeType: file.mimetype,
+      originalFilename: file.originalname,
+    });
 
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
 
-    let oldImageUrl: string | null = null;
+    let oldMediaAssetId: number | null = null;
     let savedImage: CategoryImage;
 
     try {
@@ -1037,7 +1042,7 @@ export class CategoriesService {
       });
 
       if (existing) {
-        oldImageUrl = existing.imageUrl;
+        oldMediaAssetId = existing.mediaAssetId;
         await queryRunner.manager.remove(CategoryImage, existing);
       }
 
@@ -1045,10 +1050,10 @@ export class CategoriesService {
       const newImage = queryRunner.manager.create(CategoryImage, {
         category,
         imageType,
-        imageData: storageResult.image_data || undefined,
-        imageUrl: storageResult.image_url || undefined,
-        mimeType: storageResult.mime_type,
-        fileSize: storageResult.file_size,
+        mediaAssetId: mediaAsset.id,
+        imageUrl: mediaAsset.url,
+        mimeType: mediaAsset.mime_type,
+        fileSize: mediaAsset.size,
       });
 
       savedImage = await queryRunner.manager.save(CategoryImage, newImage);
@@ -1060,12 +1065,12 @@ export class CategoriesService {
       await queryRunner.release();
     }
 
-    // 5. Cleanup cloud storage for the overwritten/replaced image after successful commit
-    if (oldImageUrl) {
+    // 5. Cleanup old MediaAsset after successful commit
+    if (oldMediaAssetId) {
       try {
-        await this.imageStorage.deleteImage(oldImageUrl);
+        await this.storageService.delete(oldMediaAssetId);
       } catch (err) {
-        this.logger.warn(`Failed to delete old image from cloud: ${oldImageUrl}. Error: ${err.message}`);
+        this.logger.warn(`Failed to delete old MediaAsset #${oldMediaAssetId}: ${err.message}`);
       }
     }
 
@@ -1073,14 +1078,14 @@ export class CategoriesService {
   }
 
   /**
-   * Fetch raw binary category image from database.
+   * Fetch category image record for redirect to storage URL.
    */
   async getRawImage(categoryId: number, imageId: number): Promise<CategoryImage> {
     const image = await this.categoryImageRepository.findOne({
       where: { id: imageId, category: { id: categoryId } },
     });
-    if (!image || !image.imageData) {
-      throw new NotFoundException('Raw image not found');
+    if (!image) {
+      throw new NotFoundException('Image not found');
     }
     return image;
   }
@@ -1097,11 +1102,11 @@ export class CategoriesService {
     });
 
     if (existing) {
-      if (existing.imageUrl) {
+      if (existing.mediaAssetId) {
         try {
-          await this.imageStorage.deleteImage(existing.imageUrl);
+          await this.storageService.delete(existing.mediaAssetId);
         } catch (err) {
-          this.logger.warn(`Failed to delete image from cloud: ${existing.imageUrl}. Error: ${err.message}`);
+          this.logger.warn(`Failed to delete MediaAsset #${existing.mediaAssetId}: ${err.message}`);
         }
       }
       await this.categoryImageRepository.remove(existing);
