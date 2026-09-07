@@ -150,6 +150,31 @@ export class StorageService {
     return provider.generateUrl(asset.object_key);
   }
 
+  /**
+   * Get a serving URL for a media asset — suitable for browser <img src>.
+   * For DATABASE: returns the internal route (same as getUrl).
+   * For S3 providers: returns a time-limited pre-signed URL so private
+   * buckets can serve images without public access policies.
+   */
+  async getServingUrl(mediaAssetId: number, expiresIn = 3600): Promise<string> {
+    const asset = await this.assetRepo.findOne({
+      where: { id: mediaAssetId },
+    });
+
+    if (!asset) {
+      throw new NotFoundException(`MediaAsset #${mediaAssetId} not found`);
+    }
+
+    // DATABASE provider — internal route, no signing needed
+    if (asset.provider === 'DATABASE') {
+      return asset.url;
+    }
+
+    // S3 providers — generate a pre-signed URL for private bucket access
+    const provider = await this.resolveProviderForAsset(asset);
+    return provider.generateSignedUrl(asset.object_key, expiresIn);
+  }
+
   // ═══════════════════════════════════════════════════════════════
   // PROVIDER RESOLUTION
   // ═══════════════════════════════════════════════════════════════
@@ -216,17 +241,24 @@ export class StorageService {
 
     const s3Config: S3ProviderConfig = {
       providerName: config.provider,
-      endpoint: config.endpoint || preset.endpoint || '',
-      region: config.region || preset.region || 'us-east-1',
-      bucket: config.bucket || '',
+      endpoint: (config.endpoint?.trim() || preset.endpoint || undefined),
+      region: (config.region?.trim() || preset.region || 'us-east-1'),
+      bucket: config.bucket?.trim() || '',
       accessKeyId: config.accessKey || '',
       secretAccessKey: config.secretKey || '',
       forcePathStyle: config.forcePathStyle ?? preset.forcePathStyle ?? false,
     };
 
-    if (!s3Config.endpoint || !s3Config.bucket) {
+    // Bucket is always required. Endpoint is required for S3-compatible providers
+    // (MinIO, R2, Spaces) but optional for AWS S3 (SDK resolves from region).
+    if (!s3Config.bucket) {
       throw new InternalServerErrorException(
-        `Incomplete storage config for ${config.provider}: endpoint and bucket are required`,
+        `Incomplete storage config for ${config.provider}: bucket is required`,
+      );
+    }
+    if (!s3Config.endpoint && config.provider !== 'S3') {
+      throw new InternalServerErrorException(
+        `Incomplete storage config for ${config.provider}: endpoint is required`,
       );
     }
 

@@ -439,10 +439,10 @@ export class CollectionsService {
   /**
    * Fetch collection image record for redirect to storage URL.
    */
-  async getRawImage(id: number): Promise<{ image_url: string; mime_type: string }> {
+  async getRawImage(id: number): Promise<{ image_url: string; mime_type: string; media_asset_id: number | null }> {
     const collection = await this.collectionRepo.findOne({
       where: { id },
-      select: ['image_url', 'mime_type'],
+      select: ['image_url', 'mime_type', 'media_asset_id'],
     });
     
     if (!collection) throw new NotFoundException(`Collection ${id} not found`);

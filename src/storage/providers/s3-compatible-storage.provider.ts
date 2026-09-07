@@ -22,7 +22,13 @@ import {
  */
 export interface S3ProviderConfig {
   providerName: string;
-  endpoint: string;
+  /**
+   * S3-compatible endpoint URL.
+   * Optional for AWS S3 — omit to let the SDK resolve the correct regional
+   * endpoint (e.g. s3.ap-south-1.amazonaws.com) from the `region` field.
+   * Required for non-AWS providers (MinIO, R2, Spaces).
+   */
+  endpoint?: string;
   region: string;
   bucket: string;
   accessKeyId: string;
@@ -51,7 +57,11 @@ export class S3CompatibleStorageProvider implements StorageProvider {
     this.publicBaseUrl = config.publicBaseUrl;
 
     this.client = new S3Client({
-      endpoint: config.endpoint,
+      // Only pass endpoint when explicitly provided — omitting it lets the
+      // AWS SDK resolve the correct regional endpoint from the region field.
+      // Passing the legacy 'https://s3.amazonaws.com' with a non-us-east-1
+      // region causes SigV4 authorization header region mismatch.
+      ...(config.endpoint ? { endpoint: config.endpoint } : {}),
       region: config.region,
       credentials: {
         accessKeyId: config.accessKeyId,
@@ -129,7 +139,14 @@ export class S3CompatibleStorageProvider implements StorageProvider {
     if (this.publicBaseUrl) {
       return `${this.publicBaseUrl.replace(/\/$/, '')}/${key}`;
     }
-    // Construct from endpoint + bucket
+
+    // When no explicit endpoint is configured (e.g. AWS S3),
+    // construct the canonical virtual-hosted URL from the region.
+    if (!this.config.endpoint) {
+      return `https://${this.bucket}.s3.${this.config.region}.amazonaws.com/${key}`;
+    }
+
+    // Construct from explicit endpoint + bucket
     const endpoint = this.config.endpoint.replace(/\/$/, '');
     if (this.config.forcePathStyle) {
       return `${endpoint}/${this.bucket}/${key}`;

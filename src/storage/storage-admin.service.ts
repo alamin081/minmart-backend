@@ -73,9 +73,9 @@ export class StorageAdminService {
   async create(dto: CreateStorageConfigDto, userId: number): Promise<any> {
     const config = this.configRepo.create({
       provider: dto.provider,
-      endpoint: dto.endpoint || null,
-      region: dto.region || null,
-      bucket: dto.bucket || null,
+      endpoint: dto.endpoint?.trim() || null,
+      region: dto.region?.trim() || null,
+      bucket: dto.bucket?.trim() || null,
       access_key: dto.access_key ? encrypt(dto.access_key) : null,
       secret_key: dto.secret_key ? encrypt(dto.secret_key) : null,
       force_path_style: dto.force_path_style ?? false,
@@ -268,9 +268,9 @@ export class StorageAdminService {
 
     const s3Config: S3ProviderConfig = {
       providerName: config.provider,
-      endpoint: config.endpoint || preset.endpoint || '',
-      region: config.region || preset.region || 'us-east-1',
-      bucket: config.bucket || '',
+      endpoint: (config.endpoint?.trim() || preset.endpoint || undefined),
+      region: (config.region?.trim() || preset.region || 'us-east-1'),
+      bucket: config.bucket?.trim() || '',
       accessKeyId: config.access_key ? decrypt(config.access_key) : '',
       secretAccessKey: config.secret_key ? decrypt(config.secret_key) : '',
       forcePathStyle: config.force_path_style ?? preset.forcePathStyle ?? false,

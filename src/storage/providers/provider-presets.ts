@@ -26,8 +26,10 @@ export const PROVIDER_PRESETS: Record<ProviderPresetName, Partial<S3ProviderConf
     providerName: 'S3',
     region: 'us-east-1',
     forcePathStyle: false,
-    endpoint: 'https://s3.amazonaws.com',
-    // bucket, accessKeyId, secretAccessKey must be supplied
+    // No default endpoint — AWS SDK v3 resolves the correct regional endpoint
+    // (e.g. s3.ap-south-1.amazonaws.com) automatically from the region field.
+    // Hardcoding 'https://s3.amazonaws.com' caused SigV4 region mismatch errors
+    // for buckets outside us-east-1.
   },
 
   SPACES: {

@@ -7,6 +7,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { Response } from 'express';
 import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam, ApiQuery, ApiConsumes, ApiBody } from '@nestjs/swagger';
 import { CollectionsService } from './collections.service';
+import { StorageService } from '../storage/storage.service';
 import { CreateCollectionDto } from './dto/create-collection.dto';
 import { UpdateCollectionDto } from './dto/update-collection.dto';
 import {
@@ -18,11 +19,16 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Role } from '../common/enums/role.enum';
 import { ApiStandardErrors } from '../common/swagger';
+import { Throttle } from '@nestjs/throttler';
 
+@Throttle({ default: { limit: 500, ttl: 60000 } })
 @ApiTags('Collections')
 @Controller('collections')
 export class CollectionsController {
-  constructor(private readonly service: CollectionsService) {}
+  constructor(
+    private readonly service: CollectionsService,
+    private readonly storageService: StorageService,
+  ) {}
 
   // ─── Admin CRUD ────────────────────────────────────────────────
 
@@ -165,7 +171,15 @@ export class CollectionsController {
     @Res() res: Response,
   ) {
     const collection = await this.service.getRawImage(id);
-    
+
+    // Use pre-signed URL for S3 images via StorageService
+    if (collection.media_asset_id) {
+      const url = await this.storageService.getServingUrl(collection.media_asset_id);
+      res.redirect(url);
+      return;
+    }
+
+    // Legacy fallback
     if (collection.image_url) {
       res.redirect(collection.image_url);
     } else {

@@ -6,13 +6,19 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { Response } from 'express';
 import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam, ApiConsumes, ApiBody } from '@nestjs/swagger';
 import { ProductImagesService } from './product-images.service';
+import { StorageService } from '../storage/storage.service';
 import { Public } from '../common/decorators/public.decorator';
 import { ApiStandardErrors } from '../common/swagger';
+import { Throttle } from '@nestjs/throttler';
 
+@Throttle({ default: { limit: 500, ttl: 60000 } })
 @ApiTags('Product Images')
 @Controller('product-images')
 export class ProductImagesController {
-  constructor(private readonly service: ProductImagesService) {}
+  constructor(
+    private readonly service: ProductImagesService,
+    private readonly storageService: StorageService,
+  ) {}
 
   // 1️⃣ Serve raw image binary by image ID (PUBLIC — no auth for <img src>)
   // ⚠️ MUST be before :productId to avoid NestJS matching "file" as productId
@@ -27,7 +33,15 @@ export class ProductImagesController {
     const image = await this.service.findOne(id);
     if (!image) throw new NotFoundException('Image not found');
 
-    // Redirect to the storage URL (for DATABASE provider, points to /storage/file/:key)
+    // If we have a MediaAsset reference, use StorageService to get a
+    // serving URL (pre-signed for S3, internal route for DATABASE)
+    if (image.media_asset_id) {
+      const url = await this.storageService.getServingUrl(image.media_asset_id);
+      res.redirect(url);
+      return;
+    }
+
+    // Legacy fallback: redirect to stored image_url
     if (image.image_url) {
       res.redirect(image.image_url);
     } else {

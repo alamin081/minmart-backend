@@ -155,4 +155,142 @@ describe('S3CompatibleStorageProvider', () => {
       expect(result.isTruncated).toBe(false);
     });
   });
+
+  // ─── AWS S3 Region Fix Tests ──────────────────────────────────────
+
+  describe('Test A: AWS S3 + region ap-south-1 + no endpoint', () => {
+    it('should pass region to S3Client and NOT pass an explicit endpoint', () => {
+      const { S3Client: MockS3Client } = require('@aws-sdk/client-s3');
+      MockS3Client.mockClear();
+
+      const awsConfig: S3ProviderConfig = {
+        providerName: 'S3',
+        // endpoint intentionally omitted — AWS SDK resolves from region
+        region: 'ap-south-1',
+        bucket: 'minmart',
+        accessKeyId: 'AKIA_TEST',
+        secretAccessKey: 'SECRET_TEST',
+        forcePathStyle: false,
+      };
+
+      new S3CompatibleStorageProvider(awsConfig);
+
+      expect(MockS3Client).toHaveBeenCalledTimes(1);
+      const constructorArgs = MockS3Client.mock.calls[0][0];
+
+      // Region MUST be ap-south-1
+      expect(constructorArgs.region).toBe('ap-south-1');
+
+      // Endpoint must NOT be present at all
+      expect(constructorArgs).not.toHaveProperty('endpoint');
+
+      // forcePathStyle should be false
+      expect(constructorArgs.forcePathStyle).toBe(false);
+    });
+  });
+
+  describe('Test B: AWS S3 + custom endpoint', () => {
+    it('should preserve a custom endpoint when explicitly provided', () => {
+      const { S3Client: MockS3Client } = require('@aws-sdk/client-s3');
+      MockS3Client.mockClear();
+
+      const awsConfig: S3ProviderConfig = {
+        providerName: 'S3',
+        endpoint: 'https://s3.ap-south-1.amazonaws.com',
+        region: 'ap-south-1',
+        bucket: 'minmart',
+        accessKeyId: 'AKIA_TEST',
+        secretAccessKey: 'SECRET_TEST',
+        forcePathStyle: false,
+      };
+
+      new S3CompatibleStorageProvider(awsConfig);
+
+      const constructorArgs = MockS3Client.mock.calls[0][0];
+      expect(constructorArgs.endpoint).toBe('https://s3.ap-south-1.amazonaws.com');
+      expect(constructorArgs.region).toBe('ap-south-1');
+    });
+  });
+
+  describe('Test C: MinIO/R2/Spaces + custom endpoint', () => {
+    it('should preserve explicit endpoint for MinIO', () => {
+      const { S3Client: MockS3Client } = require('@aws-sdk/client-s3');
+      MockS3Client.mockClear();
+
+      const minioConfig: S3ProviderConfig = {
+        providerName: 'MINIO',
+        endpoint: 'http://localhost:9000',
+        region: 'us-east-1',
+        bucket: 'minmart-assets',
+        accessKeyId: 'minioadmin',
+        secretAccessKey: 'minioadmin',
+        forcePathStyle: true,
+      };
+
+      new S3CompatibleStorageProvider(minioConfig);
+
+      const constructorArgs = MockS3Client.mock.calls[0][0];
+      expect(constructorArgs.endpoint).toBe('http://localhost:9000');
+      expect(constructorArgs.region).toBe('us-east-1');
+      expect(constructorArgs.forcePathStyle).toBe(true);
+    });
+
+    it('should preserve explicit endpoint for Cloudflare R2', () => {
+      const { S3Client: MockS3Client } = require('@aws-sdk/client-s3');
+      MockS3Client.mockClear();
+
+      const r2Config: S3ProviderConfig = {
+        providerName: 'R2',
+        endpoint: 'https://abc123.r2.cloudflarestorage.com',
+        region: 'auto',
+        bucket: 'minmart-r2',
+        accessKeyId: 'r2key',
+        secretAccessKey: 'r2secret',
+        forcePathStyle: false,
+      };
+
+      new S3CompatibleStorageProvider(r2Config);
+
+      const constructorArgs = MockS3Client.mock.calls[0][0];
+      expect(constructorArgs.endpoint).toBe('https://abc123.r2.cloudflarestorage.com');
+      expect(constructorArgs.region).toBe('auto');
+    });
+  });
+
+  describe('Test D: AWS S3 + forcePathStyle false', () => {
+    it('should preserve forcePathStyle false for AWS S3', () => {
+      const { S3Client: MockS3Client } = require('@aws-sdk/client-s3');
+      MockS3Client.mockClear();
+
+      const awsConfig: S3ProviderConfig = {
+        providerName: 'S3',
+        region: 'ap-south-1',
+        bucket: 'minmart',
+        accessKeyId: 'AKIA_TEST',
+        secretAccessKey: 'SECRET_TEST',
+        forcePathStyle: false,
+      };
+
+      new S3CompatibleStorageProvider(awsConfig);
+
+      const constructorArgs = MockS3Client.mock.calls[0][0];
+      expect(constructorArgs.forcePathStyle).toBe(false);
+    });
+  });
+
+  describe('generateUrl without explicit endpoint (AWS S3)', () => {
+    it('should construct virtual-hosted URL from region when no endpoint provided', () => {
+      const awsProvider = new S3CompatibleStorageProvider({
+        providerName: 'S3',
+        region: 'ap-south-1',
+        bucket: 'minmart',
+        accessKeyId: 'AKIA_TEST',
+        secretAccessKey: 'SECRET_TEST',
+        forcePathStyle: false,
+      });
+
+      const url = awsProvider.generateUrl('products/1/img.jpg');
+      expect(url).toBe('https://minmart.s3.ap-south-1.amazonaws.com/products/1/img.jpg');
+    });
+  });
 });

@@ -7,6 +7,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { Response } from 'express';
 import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam, ApiQuery, ApiConsumes, ApiBody } from '@nestjs/swagger';
 import { CategoriesService } from './categories.service';
+import { StorageService } from '../storage/storage.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { CategoryProductsQueryDto } from './dto/category-products-query.dto';
@@ -16,11 +17,16 @@ import { Permissions } from '../common/decorators/permissions.decorator';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { Permission } from '../common/enums/permission.enum';
 import { ApiStandardErrors } from '../common/swagger';
+import { Throttle } from '@nestjs/throttler';
 
+@Throttle({ default: { limit: 500, ttl: 60000 } })
 @ApiTags('Categories')
 @Controller('categories')
 export class CategoriesController {
-  constructor(private readonly service: CategoriesService) {}
+  constructor(
+    private readonly service: CategoriesService,
+    private readonly storageService: StorageService,
+  ) {}
 
   // ─── Response Transformation Helpers ──────────────────────────
 
@@ -174,6 +180,15 @@ export class CategoriesController {
     @Res() res: Response,
   ) {
     const image = await this.service.getRawImage(categoryId, imageId);
+
+    // Use pre-signed URL for S3 images
+    if (image.mediaAssetId) {
+      const url = await this.storageService.getServingUrl(image.mediaAssetId);
+      res.redirect(url);
+      return;
+    }
+
+    // Legacy fallback
     if (image.imageUrl) {
       res.redirect(image.imageUrl);
     } else {

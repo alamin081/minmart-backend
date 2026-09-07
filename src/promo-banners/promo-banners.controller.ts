@@ -7,6 +7,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { Response } from 'express';
 import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam, ApiConsumes, ApiBody } from '@nestjs/swagger';
 import { PromoBannersService } from './promo-banners.service';
+import { StorageService } from '../storage/storage.service';
 import { CreatePromoBannerDto } from './dto/create-promo-banner.dto';
 import { UpdatePromoBannerDto } from './dto/update-promo-banner.dto';
 import { QueryPromoBannerDto } from './dto/query-promo-banner.dto';
@@ -19,11 +20,16 @@ import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { Permission } from '../common/enums/permission.enum';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { ApiStandardErrors } from '../common/swagger';
+import { Throttle } from '@nestjs/throttler';
 
+@Throttle({ default: { limit: 500, ttl: 60000 } })
 @ApiTags('Promo Banners')
 @Controller('promo-banners')
 export class PromoBannersController {
-  constructor(private readonly service: PromoBannersService) {}
+  constructor(
+    private readonly service: PromoBannersService,
+    private readonly storageService: StorageService,
+  ) {}
 
   // ═══════════════════════════════════════════════════════════════
   // STATIC ROUTES FIRST (must come before :id parameterized routes)
@@ -105,6 +111,14 @@ export class PromoBannersController {
     const banner = await this.service.getRawImage(id);
     if (!banner) throw new NotFoundException('Banner not found');
 
+    // Use pre-signed URL for S3 images
+    if (banner.media_asset_id) {
+      const url = await this.storageService.getServingUrl(banner.media_asset_id);
+      res.redirect(url);
+      return;
+    }
+
+    // Legacy fallback
     if (banner.image_url) {
       res.redirect(banner.image_url);
     } else {
