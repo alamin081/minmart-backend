@@ -11,6 +11,7 @@ import { UpdateVariantDto } from './dto/update-variant.dto';
 import { ProductFilterDto } from './dto/product-filter.dto';
 import { AddTagsDto } from './dto/add-tags.dto';
 import { Public } from '../common/decorators/public.decorator';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Role } from '../common/enums/role.enum';
@@ -42,6 +43,16 @@ export class ProductsController {
   }
 
   // ─── Named routes (MUST be before :id) ─────────────────────────
+
+  @Get('trash')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN, Role.MANAGER, Role.SUPER_ADMIN)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'List soft-deleted products (Trash view — Admin/Manager)' })
+  @ApiStandardErrors()
+  findTrashed(@Query() filters: ProductFilterDto) {
+    return this.productsService.findAll({ ...filters, include_deleted: true });
+  }
 
   @Public()
   @Get('tags')
@@ -117,8 +128,11 @@ export class ProductsController {
   @ApiOperation({ summary: 'Soft-delete a product (Admin/Manager)' })
   @ApiParam({ name: 'id', description: 'Product ID', example: 1 })
   @ApiStandardErrors()
-  remove(@Param('id', ParseIntPipe) id: number) {
-    return this.productsService.remove(id);
+  remove(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('sub') userId: number,
+  ) {
+    return this.productsService.remove(id, userId);
   }
 
   @Patch(':id/restore')

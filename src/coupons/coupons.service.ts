@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Coupon } from './entities/coupon.entity';
 import { CouponUsage } from './entities/coupon-usage.entity';
 import { UserSegment } from '../users/entities/user-segment.entity';
@@ -20,6 +21,7 @@ export class CouponsService {
     private readonly couponUsageRepo: Repository<CouponUsage>,
     @InjectRepository(UserSegment)
     private readonly segmentRepo: Repository<UserSegment>,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async create(dto: CreateCouponDto): Promise<Coupon> {
@@ -52,15 +54,19 @@ export class CouponsService {
     return this.couponRepo.save(coupon);
   }
 
-  async remove(id: number): Promise<void> {
+  async remove(id: number, userId?: number): Promise<void> {
     const coupon = await this.couponRepo.findOne({ where: { id } });
     if (!coupon) throw new NotFoundException('Coupon not found');
+    if (userId) {
+      coupon.deleted_by = userId;
+    }
     await this.couponRepo.softRemove(coupon);
   }
 
   async restore(id: number): Promise<Coupon> {
     const result = await this.couponRepo.restore(id);
     if (result.affected === 0) throw new NotFoundException('Coupon not found');
+    this.eventEmitter.emit('coupon.restored', { couponId: id });
     return this.findOne(id);
   }
 

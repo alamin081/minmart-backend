@@ -11,14 +11,17 @@ import { UpdateProfileDto } from './dto/update-profile.dto';
 import { UpdateUserStatusDto } from './dto/update-user-status.dto';
 import { UpdateUserRoleDto } from './dto/update-user-role.dto';
 import { Role } from '../common/enums/role.enum';
+import { AccountStatus } from '../common/enums/account-status.enum';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { PaginatedResult } from '../common/interfaces/paginated-result.interface';
+import { AuditService } from '../audit/audit.service';
 
 @Injectable()
 export class UsersService {
   constructor(
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
+    private readonly auditService: AuditService,
   ) {}
 
   /**
@@ -211,5 +214,52 @@ export class UsersService {
       password_reset_token: null as any,
       password_reset_expires: null as any,
     });
+  }
+
+  // ─── GDPR: Right to be Forgotten (Anonymize) ────────────────
+
+  /**
+   * Anonymize user data — irreversible.
+   * Replaces all PII with placeholder values, sets INACTIVE status.
+   * Orders, reviews, and audit logs remain intact for business integrity.
+   */
+  async anonymizeUser(id: number, adminUserId: number): Promise<{ message: string }> {
+    const user = await this.userRepo.findOne({ where: { id } });
+    if (!user) throw new NotFoundException('User not found');
+    if (user.status === AccountStatus.INACTIVE && user.email === null) {
+      throw new ConflictException('User already anonymized');
+    }
+
+    await this.userRepo.update(id, {
+      full_name: 'Deleted User',
+      email: null as any,
+      phone: `deleted_${id}_${Date.now()}`,
+      avatar_url: null as any,
+      address: null as any,
+      status: AccountStatus.INACTIVE,
+      refresh_token: null as any,
+      deleted_at: new Date(),
+    });
+
+    // Audit log — immutable record of who anonymized whom
+    await this.auditService.log({
+      userId: adminUserId,
+      action: 'USER_ANONYMIZED',
+      entityType: 'user',
+      entityId: id,
+      oldValues: {
+        full_name: user.full_name,
+        email: user.email,
+        phone: user.phone,
+        status: user.status,
+      },
+      newValues: {
+        full_name: 'Deleted User',
+        email: null,
+        status: AccountStatus.INACTIVE,
+      },
+    });
+
+    return { message: 'User anonymized successfully' };
   }
 }

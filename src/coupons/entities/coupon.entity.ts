@@ -4,12 +4,12 @@ import {
   Column,
   CreateDateColumn,
   UpdateDateColumn,
-  DeleteDateColumn,
   Index,
 } from 'typeorm';
+import { SoftDeletableEntity } from '../../common/entities/soft-deletable.entity';
 
 @Entity('coupons')
-export class Coupon {
+export class Coupon extends SoftDeletableEntity {
   @PrimaryGeneratedColumn()
   id: number;
 
@@ -58,7 +58,4 @@ export class Coupon {
 
   @UpdateDateColumn()
   updated_at: Date;
-
-  @DeleteDateColumn({ nullable: true })
-  deleted_at: Date;
 }

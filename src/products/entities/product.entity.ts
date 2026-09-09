@@ -6,7 +6,6 @@ import {
   ManyToOne,
   CreateDateColumn,
   UpdateDateColumn,
-  DeleteDateColumn,
   JoinColumn,
   Index,
 } from 'typeorm';
@@ -16,9 +15,10 @@ import { Category } from '../../categories/entities/category.entity';
 import { Brand } from '../../brands/entities/brand.entity';
 import { ProductVariant } from './product-variant.entity';
 import { ProductTag } from './product-tag.entity';
+import { SoftDeletableEntity } from '../../common/entities/soft-deletable.entity';
 
 @Entity('products')
-export class Product {
+export class Product extends SoftDeletableEntity {
   @PrimaryGeneratedColumn()
   id: number;
 
@@ -171,9 +171,6 @@ export class Product {
 
   @UpdateDateColumn()
   updated_at: Date;
-
-  @DeleteDateColumn({ nullable: true })
-  deleted_at: Date;
 
   // ─── Relations ──────────────────────────────────────────────────
 

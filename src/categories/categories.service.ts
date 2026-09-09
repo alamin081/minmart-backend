@@ -210,7 +210,7 @@ export class CategoriesService {
   /**
    * Safe delete — prevent if products or children exist
    */
-  async remove(id: number): Promise<void> {
+  async remove(id: number, userId?: number): Promise<void> {
     const category = await this.categoryRepository.findOne({
       where: { id },
       relations: ['products', 'children'],
@@ -236,6 +236,12 @@ export class CategoriesService {
       });
     }
 
+    // Set deleted_by for audit trail
+    if (userId) {
+      category.deleted_by = userId;
+      await this.categoryRepository.save(category);
+    }
+
     // Perform soft remove to populate deleted_at column
     await this.categoryRepository.softRemove(category);
 
@@ -259,6 +265,7 @@ export class CategoriesService {
     }
 
     await this.categoryRepository.restore(id);
+    this.eventEmitter.emit('category.restored', { categoryId: id });
     return this.findOneById(id);
   }
 

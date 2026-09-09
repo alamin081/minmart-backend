@@ -1,5 +1,5 @@
 import {
-  Controller, Get, Patch, Param, Body, Query,
+  Controller, Get, Patch, Delete, Param, Body, Query,
   ParseIntPipe, UseGuards,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam, ApiQuery } from '@nestjs/swagger';
@@ -86,5 +86,18 @@ export class UsersController {
     @Body() dto: UpdateUserRoleDto,
   ) {
     return this.usersService.updateRole(id, dto);
+  }
+
+  @Delete(':id/anonymize')
+  @UseGuards(RolesGuard)
+  @Roles(Role.SUPER_ADMIN)
+  @ApiOperation({ summary: 'Anonymize user data — irreversible GDPR deletion (Super Admin only)' })
+  @ApiParam({ name: 'id', description: 'User ID to anonymize', example: 1 })
+  @ApiStandardErrors()
+  anonymize(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('sub') adminUserId: number,
+  ) {
+    return this.usersService.anonymizeUser(id, adminUserId);
   }
 }

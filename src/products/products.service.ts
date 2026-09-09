@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, DeepPartial } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -168,6 +168,7 @@ export class ProductsService {
       is_featured,
       status,
       tags,
+      include_deleted,
     } = filters;
 
     const qb = this.productRepository
@@ -178,6 +179,11 @@ export class ProductsService {
       .leftJoinAndSelect('product.inventory', 'inventory')
       .leftJoinAndSelect('product.variants', 'variants')
       .leftJoinAndSelect('product.tags', 'tags');
+
+    // Trash view: show only soft-deleted products
+    if (include_deleted) {
+      qb.withDeleted().andWhere('product.deleted_at IS NOT NULL');
+    }
 
     // Search by name or description
     if (search) {
@@ -461,11 +467,31 @@ export class ProductsService {
     return false;
   }
 
-  // Soft delete
-  async remove(id: number): Promise<void> {
-    const product = await this.productRepository.findOne({ where: { id } });
+  // Soft delete (with atomic child variant deactivation)
+  async remove(id: number, userId?: number): Promise<void> {
+    // Use withDeleted to detect already-deleted products
+    const product = await this.productRepository.findOne({
+      where: { id },
+      withDeleted: true,
+    });
     if (!product) throw new NotFoundException('Product not found');
-    await this.productRepository.softRemove(product);
+    if (product.deleted_at) throw new ConflictException('Product already deleted');
+
+    // Atomic: deactivate all child variants + soft-delete product
+    await this.dataSource.transaction(async (manager) => {
+      // 1. Deactivate all child variants
+      await manager.update(ProductVariant, { product: { id } }, { is_active: false });
+
+      // 2. Set deleted_by for audit trail
+      if (userId) {
+        product.deleted_by = userId;
+      }
+
+      // 3. Soft-delete the product
+      await manager.softRemove(Product, product);
+    });
+
+    // Emit after transaction commits — listeners run separate queries
     this.eventEmitter.emit('product.deleted', { productId: id });
   }
 
@@ -483,6 +509,7 @@ export class ProductsService {
     if (result.affected === 0) {
       throw new NotFoundException('Product not found');
     }
+    this.eventEmitter.emit('product.restored', { productId: id });
     return this.findOne(id);
   }
 
@@ -600,9 +627,24 @@ export class ProductsService {
     const variant = product.variants?.find(v => v.id === variantId);
     if (!variant) throw new NotFoundException('Variant not found');
 
-    await this.variantRepository.remove(variant);
+    const hasHistory = await this.variantHasHistory(variantId);
 
-    return this.findOne(productId);
+    if (hasHistory) {
+      // Soft-deactivate: variant is referenced in orders/purchases/stock
+      variant.is_active = false;
+      await this.variantRepository.save(variant);
+      this.logger.log(
+        `Variant id=${variantId} (SKU: ${variant.sku}) deactivated — has order/purchase history`,
+      );
+      return { message: 'Variant deactivated (has order/purchase history)' };
+    }
+
+    // No history — safe to permanently delete
+    await this.variantRepository.remove(variant);
+    this.logger.log(
+      `Variant id=${variantId} (SKU: ${variant.sku}) hard-deleted — no history`,
+    );
+    return { message: 'Variant deleted permanently' };
   }
 
   async findVariantsByProduct(productId: number): Promise<ProductVariant[]> {

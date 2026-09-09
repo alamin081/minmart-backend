@@ -52,7 +52,7 @@ export class WarehousesService {
 
     if (nonZeroStock > 0) {
       throw new ConflictException(
-        `Cannot delete warehouse "${wh.name}": ${nonZeroStock} product(s) still have non-zero stock. Please transfer or zero out stock first.`,
+        `Cannot delete warehouse: products still have non-zero stock`,
       );
     }
 
@@ -65,7 +65,7 @@ export class WarehousesService {
 
     if (activeBatches > 0) {
       throw new ConflictException(
-        `Cannot delete warehouse "${wh.name}": ${activeBatches} active inventory batch(es) remain. Please deplete or expire batches first.`,
+        `Cannot delete warehouse: active inventory batches remain`,
       );
     }
 

@@ -1,4 +1,4 @@
-import { IsOptional, IsString, IsNumber, IsIn, Min, Max } from 'class-validator';
+import { IsOptional, IsString, IsNumber, IsIn, IsBoolean, Min, Max } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
@@ -57,4 +57,10 @@ export class ProductFilterDto extends PaginationQueryDto {
   @IsOptional()
   @IsString()
   tags?: string;
+
+  @ApiPropertyOptional({ description: 'Include soft-deleted products (Trash view — Admin only)', example: true })
+  @IsOptional()
+  @IsBoolean()
+  @Type(() => Boolean)
+  include_deleted?: boolean;
 }

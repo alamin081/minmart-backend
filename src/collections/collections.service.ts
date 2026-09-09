@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Collection } from './entities/collection.entity';
 import { CollectionProduct } from './entities/collection-product.entity';
@@ -743,5 +743,35 @@ export class CollectionsService {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '');
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // EVENT LISTENERS
+  // ═══════════════════════════════════════════════════════════════
+
+  /**
+   * When a product is soft-deleted, proactively remove all collection_products
+   * rows referencing it. This prevents dead references from accumulating and
+   * avoids null-product issues when loading collection contents.
+   */
+  @OnEvent('product.deleted')
+  async handleProductDeleted(payload: { productId: number }): Promise<void> {
+    try {
+      const result = await this.collectionProductRepo
+        .createQueryBuilder()
+        .delete()
+        .where('product_id = :productId', { productId: payload.productId })
+        .execute();
+
+      if (result.affected && result.affected > 0) {
+        this.logger.warn(
+          `Removed ${result.affected} collection_products row(s) for deleted product ${payload.productId}`,
+        );
+      }
+    } catch (err) {
+      this.logger.error(
+        `Failed to cleanup collection_products for product ${payload.productId}: ${err.message}`,
+      );
+    }
   }
 }

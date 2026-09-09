@@ -535,7 +535,8 @@ export class InventoryService {
       .leftJoin('product.images', 'img', 'img.sort_order = 0')
       .leftJoin('product.category', 'category')
       .leftJoin(WarehouseStock, 'ws', 'ws.variant_id = variant.id')
-      .leftJoin('ws.warehouse', 'warehouse');
+      .leftJoin('ws.warehouse', 'warehouse')
+      .where('variant.is_active = :isActive', { isActive: true });
 
     // Search by product name or variant SKU
     if (filters.search) {
@@ -658,6 +659,7 @@ export class InventoryService {
       .createQueryBuilder('variant')
       .innerJoin('variant.product', 'product')
       .leftJoin(WarehouseStock, 'ws', 'ws.variant_id = variant.id')
+      .where('variant.is_active = :isActive', { isActive: true })
       .select("COALESCE(ws.status, 'OUT_OF_STOCK')", 'status')
       .addSelect('COUNT(DISTINCT variant.id)', 'count')
       .groupBy("COALESCE(ws.status, 'OUT_OF_STOCK')")
@@ -670,11 +672,12 @@ export class InventoryService {
       totalSkus += parseInt(row.count, 10);
     }
 
-    // Total stock value = SUM(stock * variant.price)
+    // Total stock value = SUM(stock * variant.price) — active variants only
     const valueResult = await this.stockRepo
       .createQueryBuilder('ws')
       .innerJoin('ws.variant', 'variant')
       .innerJoin('variant.product', 'product')
+      .where('variant.is_active = :isActive', { isActive: true })
       .select('COALESCE(SUM(ws.stock * variant.price), 0)', 'totalValue')
       .getRawOne();
 
@@ -700,7 +703,8 @@ export class InventoryService {
       .leftJoin('product.images', 'img', 'img.sort_order = 0')
       .leftJoin(WarehouseStock, 'ws', 'ws.variant_id = variant.id')
       .leftJoin('ws.warehouse', 'warehouse')
-      .where("(ws.status IN (:...statuses) OR ws.status IS NULL)", { statuses: ['LOW_STOCK', 'OUT_OF_STOCK'] });
+      .where('variant.is_active = :isActive', { isActive: true })
+      .andWhere("(ws.status IN (:...statuses) OR ws.status IS NULL)", { statuses: ['LOW_STOCK', 'OUT_OF_STOCK'] });
 
     qb.select([
       'variant.id AS variant_id',

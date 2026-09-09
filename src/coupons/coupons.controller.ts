@@ -65,8 +65,11 @@ export class CouponsController {
   @ApiOperation({ summary: 'Soft-delete a coupon (Admin)' })
   @ApiParam({ name: 'id', description: 'Coupon ID', example: 1 })
   @ApiStandardErrors()
-  remove(@Param('id', ParseIntPipe) id: number) {
-    return this.couponsService.remove(id);
+  remove(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('sub') userId: number,
+  ) {
+    return this.couponsService.remove(id, userId);
   }
 
   @Patch(':id/restore')

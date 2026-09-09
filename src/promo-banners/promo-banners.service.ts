@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, Brackets, IsNull } from 'typeorm';
-import { OnEvent } from '@nestjs/event-emitter';
+import { OnEvent, EventEmitter2 } from '@nestjs/event-emitter';
 import { PromoBanner, BannerTargetType, PlacementZone } from './entities/promo-banner.entity';
 import { Collection } from '../collections/entities/collection.entity';
 import { Category } from '../categories/entities/category.entity';
@@ -37,6 +37,7 @@ export class PromoBannersService {
 
     private readonly storageService: StorageService,
     private readonly dataSource: DataSource,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -222,6 +223,7 @@ export class PromoBannersService {
     }
     const banner = await this.bannerRepo.findOne({ where: { id } });
     if (!banner) throw new NotFoundException(`Banner ${id} not found after restore`);
+    this.eventEmitter.emit('promo_banner.restored', { bannerId: id });
     return this.transformBannerResponse(banner);
   }
 

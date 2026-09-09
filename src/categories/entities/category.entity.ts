@@ -7,14 +7,14 @@ import {
   JoinColumn,
   CreateDateColumn,
   UpdateDateColumn,
-  DeleteDateColumn,
   Index,
 } from 'typeorm';
 import { Product } from '../../products/entities/product.entity';
+import { SoftDeletableEntity } from '../../common/entities/soft-deletable.entity';
 
 @Entity('categories')
 @Index('IDX_categories_parent_slug', ['parent', 'slug'], { unique: true })
-export class Category {
+export class Category extends SoftDeletableEntity {
   @PrimaryGeneratedColumn()
   id: number;
 
@@ -138,9 +138,6 @@ export class Category {
 
   @UpdateDateColumn()
   updated_at: Date;
-
-  @DeleteDateColumn({ name: 'deleted_at', nullable: true })
-  deletedAt: Date;
 
   // ═══════════════════════════════════════════════════════════════
   // HELPER METHODS

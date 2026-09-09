@@ -13,6 +13,7 @@ import { UpdateCategoryDto } from './dto/update-category.dto';
 import { CategoryProductsQueryDto } from './dto/category-products-query.dto';
 import { UploadCategoryImageDto } from './dto/upload-category-image.dto';
 import { Public } from '../common/decorators/public.decorator';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { Permission } from '../common/enums/permission.enum';
@@ -116,8 +117,11 @@ export class CategoriesController {
   @ApiOperation({ summary: 'Soft-delete a category (requires CATEGORIES_DELETE)' })
   @ApiParam({ name: 'id', description: 'Category ID', example: 1 })
   @ApiStandardErrors()
-  async remove(@Param('id', ParseIntPipe) id: number) {
-    return this.service.remove(id);
+  async remove(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('sub') userId: number,
+  ) {
+    return this.service.remove(id, userId);
   }
 
   @Patch(':id/restore')

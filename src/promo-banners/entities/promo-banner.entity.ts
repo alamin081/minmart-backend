@@ -6,13 +6,13 @@ import {
   JoinColumn,
   CreateDateColumn,
   UpdateDateColumn,
-  DeleteDateColumn,
   Index,
 } from 'typeorm';
 import { Collection } from '../../collections/entities/collection.entity';
 import { Category } from '../../categories/entities/category.entity';
 import { Product } from '../../products/entities/product.entity';
 import { User } from '../../users/entities/user.entity';
+import { SoftDeletableEntity } from '../../common/entities/soft-deletable.entity';
 import { MediaAsset } from '../../storage/entities/media-asset.entity';
 
 /**
@@ -38,7 +38,7 @@ export enum BannerTargetType {
 }
 
 @Entity('promo_banners')
-export class PromoBanner {
+export class PromoBanner extends SoftDeletableEntity {
   @PrimaryGeneratedColumn()
   id: number;
 
@@ -153,15 +153,9 @@ export class PromoBanner {
   @JoinColumn({ name: 'deleted_by' })
   deleter: User | null;
 
-  @Column({ type: 'int', nullable: true })
-  deleted_by: number | null;
-
   @CreateDateColumn()
   created_at: Date;
 
   @UpdateDateColumn()
   updated_at: Date;
-
-  @DeleteDateColumn({ nullable: true })
-  deleted_at: Date | null;
 }
