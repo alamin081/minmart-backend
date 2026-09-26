@@ -15,6 +15,7 @@ import { AccountStatus } from '../common/enums/account-status.enum';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { PaginatedResult } from '../common/interfaces/paginated-result.interface';
 import { AuditService } from '../audit/audit.service';
+import { SessionsService } from '../sessions/sessions.service';
 
 @Injectable()
 export class UsersService {
@@ -22,6 +23,7 @@ export class UsersService {
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
     private readonly auditService: AuditService,
+    private readonly sessionsService: SessionsService,
   ) {}
 
   /**
@@ -166,7 +168,15 @@ export class UsersService {
     }
 
     user.status = dto.status;
-    return this.userRepo.save(user);
+    const saved = await this.userRepo.save(user);
+
+    // Security: revoke all sessions when suspending or deactivating
+    if (dto.status === AccountStatus.SUSPENDED || dto.status === AccountStatus.INACTIVE) {
+      await this.sessionsService.revokeAllUserSessions(userId);
+      await this.updateRefreshToken(userId, null);
+    }
+
+    return saved;
   }
 
   /**

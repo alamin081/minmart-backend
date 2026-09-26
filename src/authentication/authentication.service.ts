@@ -11,6 +11,8 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { UsersService } from '../users/users.service';
 import { EmailService } from '../email/email.service';
 import { HashingProvider } from './provider/hashing.provider';
+import { SessionsService } from '../sessions/sessions.service';
+import { TokenBlacklistService } from '../sessions/token-blacklist.service';
 import { SignupDto } from './dto/signup.dto';
 import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
@@ -31,12 +33,14 @@ export class AuthenticationService {
     private readonly configService: ConfigService,
     private readonly emailService: EmailService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly sessionsService: SessionsService,
+    private readonly tokenBlacklistService: TokenBlacklistService,
   ) {}
 
   /**
    * User signup — creates a new user account
    */
-  async signup(dto: SignupDto) {
+  async signup(dto: SignupDto, deviceInfo?: string, ipAddress?: string) {
     const hashedPassword = await this.hashingProvider.hashpassword(dto.password);
 
     const user = await this.usersService.create({
@@ -58,9 +62,15 @@ export class AuthenticationService {
       }
     }
 
-    // Generate tokens
+    // Generate tokens with session
     const tokens = await this.generateTokens(user.id, user.phone, user.role);
-    await this.updateRefreshToken(user.id, tokens.refresh_token);
+    const sessionId = await this.sessionsService.createSession(
+      user.id, tokens.refresh_token, deviceInfo ?? null, ipAddress ?? null, this.getRefreshExpiryMs(),
+    );
+    // Re-generate with session ID embedded in JWT
+    const sessionTokens = await this.generateTokens(user.id, user.phone, user.role, sessionId);
+    // Backward compat: still write to users.refresh_token
+    await this.updateRefreshToken(user.id, sessionTokens.refresh_token);
 
     return {
       message: 'Account created successfully',
@@ -71,14 +81,14 @@ export class AuthenticationService {
         phone: user.phone,
         role: user.role,
       },
-      ...tokens,
+      ...sessionTokens,
     };
   }
 
   /**
    * User login
    */
-  async login(dto: LoginDto) {
+  async login(dto: LoginDto, deviceInfo?: string, ipAddress?: string) {
     const user = await this.usersService.findByPhone(dto.phone);
 
     if (!user) {
@@ -102,8 +112,16 @@ export class AuthenticationService {
       throw new UnauthorizedException('Invalid phone or password');
     }
 
+    // Generate initial tokens to get the refresh token value
     const tokens = await this.generateTokens(user.id, user.phone, user.role);
-    await this.updateRefreshToken(user.id, tokens.refresh_token);
+    // Create session with the refresh token
+    const sessionId = await this.sessionsService.createSession(
+      user.id, tokens.refresh_token, deviceInfo ?? null, ipAddress ?? null, this.getRefreshExpiryMs(),
+    );
+    // Re-generate with session ID embedded in JWT
+    const sessionTokens = await this.generateTokens(user.id, user.phone, user.role, sessionId);
+    // Backward compat: still write to users.refresh_token
+    await this.updateRefreshToken(user.id, sessionTokens.refresh_token);
 
     return {
       message: 'Login successful',
@@ -114,7 +132,7 @@ export class AuthenticationService {
         phone: user.phone,
         role: user.role,
       },
-      ...tokens,
+      ...sessionTokens,
     };
   }
 
@@ -128,36 +146,65 @@ export class AuthenticationService {
       });
 
       const user = await this.usersService.findByPhone(payload.phone);
-
-      if (!user || !user.refresh_token) {
+      if (!user) {
         throw new UnauthorizedException('Invalid refresh token');
       }
 
+      // ── Session-aware path (new tokens with sid) ──
+      if (payload.sid) {
+        const isValid = await this.sessionsService.validateSession(payload.sid, dto.refresh_token);
+        if (!isValid) {
+          throw new UnauthorizedException('Invalid or revoked session');
+        }
+        const tokens = await this.generateTokens(user.id, user.phone, user.role, payload.sid);
+        await this.sessionsService.rotateSession(payload.sid, tokens.refresh_token, this.getRefreshExpiryMs());
+        // Backward compat
+        await this.updateRefreshToken(user.id, tokens.refresh_token);
+        return { message: 'Tokens refreshed successfully', ...tokens };
+      }
+
+      // ── Legacy path (old tokens without sid) ──
+      if (!user.refresh_token) {
+        throw new UnauthorizedException('Invalid refresh token');
+      }
       const isTokenValid = await this.hashingProvider.comparePassword(
         dto.refresh_token,
         user.refresh_token,
       );
-
       if (!isTokenValid) {
         throw new UnauthorizedException('Invalid refresh token');
       }
-
       const tokens = await this.generateTokens(user.id, user.phone, user.role);
       await this.updateRefreshToken(user.id, tokens.refresh_token);
-
-      return {
-        message: 'Tokens refreshed successfully',
-        ...tokens,
-      };
-    } catch {
+      return { message: 'Tokens refreshed successfully', ...tokens };
+    } catch (err) {
+      if (err instanceof UnauthorizedException) throw err;
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
   }
 
   /**
-   * Logout — invalidates refresh token
+   * Logout — invalidates session + blacklists current access token
    */
-  async logout(userId: number) {
+  async logout(userId: number, jti?: string, sid?: string, exp?: number) {
+    // Revoke session if available
+    if (sid) {
+      try { await this.sessionsService.revokeSession(sid); } catch { /* session may already be revoked */ }
+    }
+    // Blacklist the current access token's JTI for instant invalidation
+    if (jti) {
+      // Use actual remaining lifetime from JWT exp, not flat 15 min
+      let ttlSeconds: number;
+      if (exp) {
+        ttlSeconds = Math.max(exp - Math.floor(Date.now() / 1000), 0);
+      } else {
+        ttlSeconds = this.parseExpiryToSeconds(this.configService.get<string>('JWT_ACCESS_EXPIRY') || '15m');
+      }
+      if (ttlSeconds > 0) {
+        await this.tokenBlacklistService.blacklistToken(jti, ttlSeconds);
+      }
+    }
+    // Backward compat: clear legacy refresh_token
     await this.usersService.updateRefreshToken(userId, null);
     return { message: 'Logged out successfully' };
   }
@@ -217,14 +264,19 @@ export class AuthenticationService {
     const hashedPassword = await this.hashingProvider.hashpassword(new_password);
     await this.usersService.updatePassword(user.id, hashedPassword);
 
+    // Security fix: revoke ALL sessions on password reset
+    await this.sessionsService.revokeAllUserSessions(user.id);
+    await this.usersService.updateRefreshToken(user.id, null);
+
     return { message: 'Password reset successfully' };
   }
 
 
   // ─── Private Helpers ──────────────────────────────────────────
 
-  private async generateTokens(userId: number, phone: string, role: Role) {
-    const payload = { sub: userId, phone, role };
+  private async generateTokens(userId: number, phone: string, role: Role, sessionId?: string) {
+    const jti = crypto.randomUUID();
+    const payload = { sub: userId, phone, role, jti, ...(sessionId && { sid: sessionId }) };
 
     const [access_token, refresh_token] = await Promise.all([
       this.jwtService.signAsync(payload, {
@@ -243,5 +295,26 @@ export class AuthenticationService {
   private async updateRefreshToken(userId: number, refreshToken: string) {
     const hashedToken = await this.hashingProvider.hashpassword(refreshToken);
     await this.usersService.updateRefreshToken(userId, hashedToken);
+  }
+
+  /** Parse JWT_REFRESH_EXPIRY (e.g. '7d') to milliseconds */
+  private getRefreshExpiryMs(): number {
+    const expiry = this.configService.get<string>('JWT_REFRESH_EXPIRY') || '7d';
+    return this.parseExpiryToSeconds(expiry) * 1000;
+  }
+
+  /** Parse time strings like '15m', '1h', '7d' to seconds */
+  private parseExpiryToSeconds(expiry: string): number {
+    const match = expiry.match(/^(\d+)([smhd])$/);
+    if (!match) return 900; // default 15 min
+    const value = parseInt(match[1], 10);
+    const unit = match[2];
+    switch (unit) {
+      case 's': return value;
+      case 'm': return value * 60;
+      case 'h': return value * 3600;
+      case 'd': return value * 86400;
+      default: return 900;
+    }
   }
 }

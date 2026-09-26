@@ -50,6 +50,7 @@ export class User {
   avatar_url: string;
 
   // Auth tokens
+  /** @deprecated Use user_sessions table instead. Kept for backward compatibility. */
   @Column({ type: 'varchar', nullable: true, select: false })
   refresh_token: string;
 

@@ -51,6 +51,7 @@ import { PromoBannersModule } from './promo-banners/promo-banners.module';
 import { HomepageLayoutsModule } from './homepage-layouts/homepage-layouts.module';
 import { ProductDisplayModule } from './product-display/product-display.module';
 import { StorageModule } from './storage/storage.module';
+import { SessionsModule } from './sessions/sessions.module';
 
 @Module({
   imports: [
@@ -146,6 +147,7 @@ import { StorageModule } from './storage/storage.module';
     HomepageLayoutsModule,
     ProductDisplayModule,
     StorageModule,
+    SessionsModule,
   ],
   providers: [
     // Global JWT Auth Guard — applies to ALL routes, use @Public() to skip
