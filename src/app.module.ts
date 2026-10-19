@@ -13,6 +13,7 @@ import { validateEnvironment } from './config/env.validation';
 // Common
 import { RequestLoggerMiddleware } from './common/middleware/request-logger.middleware';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
+import { HealthController } from './common/controllers/health.controller';
 
 // Existing Modules
 import { AuthenticationModule } from './authentication/authentication.module';
@@ -149,6 +150,7 @@ import { SessionsModule } from './sessions/sessions.module';
     StorageModule,
     SessionsModule,
   ],
+  controllers: [HealthController],
   providers: [
     // Global JWT Auth Guard — applies to ALL routes, use @Public() to skip
     {

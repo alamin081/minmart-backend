@@ -16,7 +16,7 @@ import { ConfigService } from '@nestjs/config';
 import { TrackingLog } from './entities/tracking-log.entity';
 
 @WebSocketGateway({
-  cors: { origin: '*' },
+  cors: { origin: process.env.FRONTEND_URL || 'http://localhost:4000', credentials: true },
   namespace: '/tracking',
 })
 export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect {

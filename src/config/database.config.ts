@@ -22,11 +22,11 @@ export const getDatabaseConfig = (
 
   return {
     type: 'postgres',
-    host: configService.get('DB_HOST') || 'localhost',
+    host: configService.get<string>('DB_HOST'),
     port: configService.get<number>('DB_PORT') || 5432,
-    username: configService.get('DB_USERNAME') || 'postgres',
-    password: configService.get('DB_PASSWORD') || 'alamin',
-    database: configService.get('DB_DATABASE') || 'MIN_MART',
+    username: configService.get<string>('DB_USERNAME'),
+    password: configService.get<string>('DB_PASSWORD'),
+    database: configService.get<string>('DB_DATABASE'),
 
     // CRITICAL: Never synchronize in production/staging
     synchronize,

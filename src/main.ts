@@ -1,6 +1,7 @@
  import { NestFactory } from '@nestjs/core';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './common/filters/http-exception.filter';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor';
@@ -9,9 +10,12 @@ import helmet from 'helmet';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
-  const app = await NestFactory.create(AppModule, {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     logger: ['error', 'warn', 'log', 'debug', 'verbose'],
   });
+
+  // Trust the first proxy (Next.js frontend) — needed for rate limiter to see real client IPs
+  app.set('trust proxy', 1);
 
   // ─── Startup Environment Check ─────────────────────────────────
   const nodeEnv = process.env.NODE_ENV || 'development';
@@ -53,18 +57,13 @@ async function bootstrap() {
   // Global response interceptor
   app.useGlobalInterceptors(new ResponseInterceptor());
 
-  // CORS
+  // CORS — environment-based origin (never wildcard in production with credentials)
+  const corsOrigin = process.env.FRONTEND_URL || 'http://localhost:4000';
   app.enableCors({
-    origin: process.env.FRONTEND_URL || '*',
+    origin: corsOrigin,
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
     credentials: true,
   });
-
-//   app.enableCors({
-//   origin: process.env.FRONTEND_URL || 'http://localhost:4000',
-//   methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
-//   credentials: true,
-// });
 
   // ─── Swagger / OpenAPI Documentation ───────────────────────────
   // Only expose /docs in non-production to prevent leaking API surface in prod
@@ -121,7 +120,8 @@ async function bootstrap() {
   }
 
   const port = process.env.PORT ? parseInt(process.env.PORT) : 3000;
-  await app.listen(port);
+  // Bind to 0.0.0.0 for Docker container accessibility
+  await app.listen(port, '0.0.0.0');
 
   Logger.log(
     `🚀 MinMart API running on http://localhost:${port}/api/v1`,
