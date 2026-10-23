@@ -47,7 +47,7 @@ export class InventoryService {
   // RESTOCK — Add stock to a variant in a warehouse
   // ═══════════════════════════════════════════════════════════════
 
-  async restock(dto: RestockDto, userId?: number): Promise<WarehouseStock> {
+  async restock(dto: RestockDto, userId?: number): Promise<{ movement: any; updatedStock: any }> {
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
@@ -117,7 +117,7 @@ export class InventoryService {
         stock_after: saved.stock,
         reserved_before: reservedBefore,
         reserved_after: saved.reserved_stock,
-        reference_type: dto.referenceType,
+        reference_type: dto.referenceType || (dto.purchaseOrderRef ? 'purchase_order' : 'direct'),
         reference_id: dto.referenceId,
         notes: dto.notes,
         user_id: userId,
@@ -132,7 +132,40 @@ export class InventoryService {
         quantity: dto.quantity,
       });
 
-      return saved;
+      // Re-fetch with full relations for response (consistent with adjustStock)
+      const updatedStock = await this.stockRepo.findOne({
+        where: { id: saved.id },
+        relations: ['variant', 'variant.product', 'warehouse'],
+      });
+
+      const v = updatedStock?.variant || variant;
+      const p = v?.product || ({} as any);
+
+      const movement = {
+        type: 'RESTOCK',
+        quantity: dto.quantity,
+        stock_before: stockBefore,
+        stock_after: saved.stock,
+        reference_type: dto.referenceType || (dto.purchaseOrderRef ? 'purchase_order' : 'direct'),
+        reference_id: dto.referenceId,
+        variant: {
+          id: v.id,
+          name: v.name,
+          quantity: v.quantity,
+          unit: v.unit,
+          unitDisplay: v.name || `${v.quantity || ''} ${(v.unit || '').toUpperCase()}`.trim(),
+          sku: v.sku,
+          price: v.price,
+          product: { id: p.id, name: p.name, primaryImageUrl: null },
+        },
+      };
+
+      const formattedStock = {
+        ...updatedStock,
+        variant: movement.variant,
+      };
+
+      return { movement, updatedStock: formattedStock };
     } catch (error) {
       await queryRunner.rollbackTransaction();
       throw error;
@@ -526,13 +559,16 @@ export class InventoryService {
     sortOrder?: 'ASC' | 'DESC';
   }): Promise<{ data: any[]; meta: { total: number; page: number; limit: number; pages: number } }> {
     const page = Math.max(filters.page || 1, 1);
-    const limit = Math.min(Math.max(filters.limit || 25, 1), 100);
+    const limit = Math.min(Math.max(filters.limit || 25, 1), 1000);
     const offset = (page - 1) * limit;
 
     const qb = this.variantRepo
       .createQueryBuilder('variant')
       .innerJoin('variant.product', 'product')
-      .leftJoin('product.images', 'img', 'img.sort_order = 0')
+      .leftJoin(
+        'product.images', 'img',
+        'img.id = (SELECT pi.id FROM product_images pi WHERE pi.product_id = product.id ORDER BY pi.sort_order ASC, pi.id ASC LIMIT 1)',
+      )
       .leftJoin('product.category', 'category')
       .leftJoin(WarehouseStock, 'ws', 'ws.variant_id = variant.id')
       .leftJoin('ws.warehouse', 'warehouse')
@@ -616,7 +652,7 @@ export class InventoryService {
 
     // Transform to match frontend StockItem shape
     const data = rawRows.map((row) => {
-      const primaryImageUrl = row.img_image_url || (row.img_id ? `/product-images/file/${row.img_id}` : null);
+      const primaryImageUrl = row.img_id ? `/product-images/file/${row.img_id}` : null;
       
       return {
         id: row.stock_id || null,
@@ -741,7 +777,7 @@ export class InventoryService {
     const rawRows = await qb.getRawMany();
 
     return rawRows.map((row) => {
-      const primaryImageUrl = row.img_image_url || (row.img_id ? `/product-images/file/${row.img_id}` : null);
+      const primaryImageUrl = row.img_id ? `/product-images/file/${row.img_id}` : null;
       
       return {
         id: row.stock_id || null,
@@ -1013,7 +1049,7 @@ export class InventoryService {
           product: {
             id: product.id,
             name: product.name,
-            primaryImageUrl: primaryImage?.image_url || (primaryImage?.id ? `/product-images/file/${primaryImage.id}` : null),
+            primaryImageUrl: primaryImage?.id ? `/product-images/file/${primaryImage.id}` : null,
           },
         },
         createdByUser: m.created_by ? { id: m.created_by.id, name: (m.created_by as any).full_name || 'Unknown' } : null,
