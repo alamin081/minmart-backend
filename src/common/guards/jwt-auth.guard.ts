@@ -11,6 +11,8 @@ import { Request } from 'express';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { TokenBlacklistService } from '../../sessions/token-blacklist.service';
 import { SessionsService } from '../../sessions/sessions.service';
+import { JwtPayload } from '../interfaces/jwt-payload.interface';
+import { checkAccessToken, legacySunsetPassed } from '../../authentication/token-policy';
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -41,9 +43,18 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     try {
-      const payload = await this.jwtService.verifyAsync(token, {
+      const payload = await this.jwtService.verifyAsync<JwtPayload>(token, {
         secret: this.configService.get<string>('JWT_SECRET'),
       });
+
+      // ── Token shape (B2): access type only; legacy formats until the sunset ──
+      const verdict = checkAccessToken(
+        payload,
+        legacySunsetPassed(this.configService.get<string>('LEGACY_TOKEN_SUNSET_AT')),
+      );
+      if (!verdict.ok) {
+        throw new UnauthorizedException(verdict.reason);
+      }
 
       // ── Instant revocation check (blacklisted JTI) ──
       if (payload.jti) {
@@ -56,6 +67,15 @@ export class JwtAuthGuard implements CanActivate {
       // ── Session validity check (revoked session) ──
       // Only check if token has a session ID (new tokens).
       // Old tokens without sid bypass this — backward compatible.
+      //
+      // Deliberately UNCACHED: PostgreSQL is asked on every request.
+      // Decision B1.6 (ক): a 30–60 s session cache was evaluated and
+      // rejected — the query is a primary-key lookup (~0.15 ms measured),
+      // while a cache would let a revoked session live on whenever an
+      // invalidation is missed or Redis drops the delete. Do not add a
+      // cache in front of this call without revisiting that decision.
+      // Covered by "no request skips the PostgreSQL session check" in
+      // src/common/tests/jwt-auth-guard-redis.spec.ts.
       if (payload.sid) {
         const isActive = await this.sessionsService.isSessionActive(payload.sid);
         if (!isActive) {

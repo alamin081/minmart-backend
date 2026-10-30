@@ -37,6 +37,12 @@ export enum BannerTargetType {
   NONE = 'none',
 }
 
+// Partial index over soft-deleted rows, created by migration
+// 1725100000000-AddDeletedByAndPartialIndexes. Declared here so the
+// schema diff matches the migration instead of proposing to drop it
+// once that migration has run. TypeORM's IndexOptions.where reproduces
+// the migration's WHERE clause exactly.
+@Index('idx_promo_banners_deleted_at', ['deleted_at'], { where: '"deleted_at" IS NOT NULL' })
 @Entity('promo_banners')
 export class PromoBanner extends SoftDeletableEntity {
   @PrimaryGeneratedColumn()

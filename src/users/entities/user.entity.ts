@@ -39,6 +39,13 @@ export class User {
   @Column({ type: 'enum', enum: AccountStatus, default: AccountStatus.ACTIVE })
   status: AccountStatus;
 
+  // B5b: set by an admin-assisted reset; cleared when the user sets their
+  // own password. Migration 1725400000000-AddMustChangePassword.
+  // select: false — account-recovery state is read only by
+  // AccountRecoveryService (explicit select), never returned in a response.
+  @Column({ type: 'boolean', default: false, select: false })
+  must_change_password: boolean;
+
   // Profile fields (merged from Customer_profile)
   @Column({ type: 'varchar', length: 500, nullable: true })
   address: string;

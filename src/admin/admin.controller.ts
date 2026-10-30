@@ -36,6 +36,17 @@ export class AdminController {
     return this.adminService.getOrderOverview();
   }
 
+  @Get('orders/today')
+  @ApiOperation({
+    summary: "Orders placed today, in the Asia/Dhaka business day (Admin)",
+    description:
+      'The day boundary is computed server-side from Asia/Dhaka and applied to the UTC created_at column. Revenue excludes CANCELLED orders.',
+  })
+  @ApiStandardErrors()
+  getTodayOrders() {
+    return this.adminService.getTodayOrders();
+  }
+
   @Get('low-stock')
   @ApiOperation({ summary: 'Get low stock alerts (Admin)' })
   @ApiQuery({ name: 'threshold', required: false, example: 10, description: 'Stock threshold' })

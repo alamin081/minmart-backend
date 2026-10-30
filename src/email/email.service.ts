@@ -68,6 +68,20 @@ export class EmailService {
     await this.mailer.sendMail({ to, subject, html });
   }
 
+  /**
+   * B7b-2: a plain security notice (new-device sign-in, failed sign-in
+   * attempts). Every inserted value is HTML-escaped.
+   */
+  async sendSecurityNotice(to: string, subject: string, lines: string[], name?: string) {
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    const html =
+      `<p>Hello${name ? ' ' + esc(name) : ''},</p>` +
+      lines.map((l) => `<p>${esc(l)}</p>`).join('') +
+      `<p>— MinMart security</p>`;
+    await this.mailer.sendMail({ to, subject: `MinMart — ${subject}`, html });
+  }
+
   async sendLoginNotice(to: string, name?: string) {
     await this.mailer.sendMail({
       to,

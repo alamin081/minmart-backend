@@ -1,4 +1,4 @@
-import { Logger } from '@nestjs/common';
+import { Logger, NotFoundException } from '@nestjs/common';
 import { Readable } from 'stream';
 import {
   S3Client,
@@ -101,7 +101,9 @@ export class S3CompatibleStorageProvider implements StorageProvider {
     );
 
     if (!response.Body) {
-      throw new Error(`Empty response body for key: ${key}`);
+      // An HttpException, so the client gets a 404 rather than the
+      // generic 500 that every plain Error has produced since S0.1.
+      throw new NotFoundException(`Empty response body for key: ${key}`);
     }
 
     // AWS SDK v3 returns a web ReadableStream in Node — cast to Node Readable

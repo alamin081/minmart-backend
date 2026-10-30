@@ -7,6 +7,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
+import { currentRequestId } from '../request-context/request-context';
 
 /**
  * Shape of the object an HttpException carries when it is not a bare
@@ -117,6 +118,9 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       ...(details ? { details } : {}),
       timestamp: new Date().toISOString(),
       path: request.url,
+      // B7b-2: the correlation id — random, so it discloses nothing, and
+      // it finds this request's log lines when a user reports an error.
+      ...(currentRequestId() ? { requestId: currentRequestId() } : {}),
       // Development only. The key is absent entirely otherwise — not
       // null — so nothing downstream can come to depend on it.
       ...(this.isDevelopment() && exception instanceof Error

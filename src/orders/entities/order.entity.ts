@@ -14,6 +14,7 @@ import { User } from '../../users/entities/user.entity';
 import { OrderItem } from './order-item.entity';
 import { OrderStatusHistory } from './order-status-history.entity';
 import { OrderStatus } from '../../common/enums/order-status.enum';
+import { Payment } from '../../payments/entities/payment.entity';
 
 @Entity('orders')
 export class Order {
@@ -78,6 +79,25 @@ export class Order {
   @OneToMany(() => OrderStatusHistory, (history) => history.order, { cascade: true })
   status_history: OrderStatusHistory[];
 
+  /**
+   * Inverse side of Payment.order — read-only from here.
+   *
+   * Payment owns the relation (@JoinColumn on payments.order_id), and the
+   * database already enforces one payment per order via the UNIQUE
+   * constraint REL_b2f7b823a21562eeca20e72b00. This side adds no column
+   * and needs no migration; it exists so the orders list can LEFT JOIN
+   * the payment in the same query instead of issuing one query per row.
+   *
+   * Undefined when no payment row exists — which is every COD order,
+   * since order creation never writes a payments row.
+   */
+  @OneToOne(() => Payment, (payment) => payment.order)
+  payment?: Payment;
+
+  // Default sort column of the orders list. Index added in migration
+  // 1725200000000-AddOrdersCreatedAtIndex; declared here so a dev
+  // synchronize produces the same schema as the migration.
+  @Index('IDX_orders_created_at')
   @CreateDateColumn()
   created_at: Date;
 

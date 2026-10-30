@@ -1,0 +1,17 @@
+{
+  "moduleFileExtensions": ["js", "json", "ts"],
+  "rootDir": ".",
+  "testEnvironment": "node",
+  "testRegex": ".int-spec.ts$",
+  "testTimeout": 60000,
+  "transform": {
+    "[/\\\\]node_modules[/\\\\].+\\.js$": [
+      "ts-jest",
+      { "tsconfig": { "allowJs": true, "module": "commonjs", "target": "es2021", "esModuleInterop": true } }
+    ],
+    "^.+\\.(t|j)s$": "ts-jest"
+  },
+  "transformIgnorePatterns": [
+    "^.+[/\\\\]node_modules[/\\\\](?!(sanitize-html[/\\\\]node_modules[/\\\\])?(htmlparser2|domhandler|domutils|dom-serializer|domelementtype|entities)[/\\\\]).+"
+  ]
+}

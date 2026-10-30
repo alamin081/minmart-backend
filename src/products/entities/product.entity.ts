@@ -17,6 +17,17 @@ import { ProductVariant } from './product-variant.entity';
 import { ProductTag } from './product-tag.entity';
 import { SoftDeletableEntity } from '../../common/entities/soft-deletable.entity';
 
+// Composite index maintained by SearchService.ensureSearchInfrastructure()
+// and declared here so TypeORM's schema diff recognises it instead of
+// proposing to drop it. Plain btree, so the decorator reproduces the
+// database definition exactly.
+// Partial index over soft-deleted rows, created by migration
+// 1725100000000-AddDeletedByAndPartialIndexes. Declared here so the
+// schema diff matches the migration instead of proposing to drop it
+// once that migration has run. TypeORM's IndexOptions.where reproduces
+// the migration's WHERE clause exactly.
+@Index('idx_products_deleted_at', ['deleted_at'], { where: '"deleted_at" IS NOT NULL' })
+@Index('idx_products_status_featured', ['status', 'is_featured'])
 @Entity('products')
 export class Product extends SoftDeletableEntity {
   @PrimaryGeneratedColumn()

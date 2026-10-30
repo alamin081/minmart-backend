@@ -1,5 +1,6 @@
-import { IsNotEmpty, IsString, IsEmail, MinLength, MaxLength } from 'class-validator';
+import { IsNotEmpty, IsString, IsEmail } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
+import { IsAcceptablePassword, PASSWORD_MAX_BYTES } from '../../common/validators/password-policy';
 
 export class ResetPasswordDto {
   @ApiProperty({ description: 'Email address associated with the account', example: 'alamin@example.com' })
@@ -12,9 +13,10 @@ export class ResetPasswordDto {
   @IsString()
   token: string;
 
-  @ApiProperty({ description: 'New password (min 6 chars)', example: 'NewSecurePass456', minLength: 6, maxLength: 50 })
+  // B7b-1: 8–72 bytes, not a common password (password-policy.ts).
+  @ApiProperty({ description: 'New password (8–72 chars, not a common password)', example: 'Kh4la-Rice-Dhaka', minLength: 8, maxLength: PASSWORD_MAX_BYTES })
   @IsNotEmpty({ message: 'New password is required' })
-  @MinLength(6, { message: 'Password must be at least 6 characters' })
-  @MaxLength(50)
+  @IsString()
+  @IsAcceptablePassword()
   new_password: string;
 }

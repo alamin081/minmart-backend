@@ -6,6 +6,8 @@ import { Product } from '../products/entities/product.entity';
 import { Inventory } from '../inventory/entities/inventory.entity';
 import { User } from '../users/entities/user.entity';
 import { OrderStatus } from '../common/enums/order-status.enum';
+import { dhakaTodayRangeUtc, DHAKA_TIMEZONE } from '../common/helpers/timezone.helper';
+import { TodayOrdersSummary } from './interfaces/today-orders-summary.interface';
 
 @Injectable()
 export class AdminService {
@@ -67,6 +69,45 @@ export class AdminService {
       total_orders: totalOrders,
       total_users: totalUsers,
       total_products: totalProducts,
+    };
+  }
+
+  /**
+   * Orders placed during the current Asia/Dhaka calendar day.
+   *
+   * The business day is Dhaka's, but orders.created_at stores UTC, so
+   * the day boundary is resolved to a UTC instant range here and the
+   * column is compared directly. The frontend must not recompute this
+   * boundary: it would disagree with these numbers for the six hours
+   * either side of midnight.
+   *
+   * Revenue excludes CANCELLED orders, matching getRevenueReport().
+   */
+  async getTodayOrders(): Promise<TodayOrdersSummary> {
+    const { from, to } = dhakaTodayRangeUtc();
+
+    const totals = await this.orderRepo
+      .createQueryBuilder('order')
+      .select('COUNT(order.id)', 'count')
+      .where('order.created_at >= :from', { from })
+      .andWhere('order.created_at < :to', { to })
+      .getRawOne<{ count: string }>();
+
+    const revenue = await this.orderRepo
+      .createQueryBuilder('order')
+      .select('COALESCE(SUM(order.final_amount), 0)', 'total')
+      .where('order.created_at >= :from', { from })
+      .andWhere('order.created_at < :to', { to })
+      .andWhere('order.status != :cancelled', { cancelled: OrderStatus.CANCELLED })
+      .getRawOne<{ total: string }>();
+
+    return {
+      timezone: DHAKA_TIMEZONE,
+      date: from.toISOString(),
+      range_start: from.toISOString(),
+      range_end: to.toISOString(),
+      total_orders: Number(totals?.count ?? 0),
+      total_revenue: Number(revenue?.total ?? 0),
     };
   }
 

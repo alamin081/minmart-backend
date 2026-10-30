@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Readable } from 'stream';
@@ -58,7 +58,9 @@ export class DatabaseStorageProvider implements StorageProvider {
   async download(key: string): Promise<Readable> {
     const blob = await this.blobRepo.findOne({ where: { key } });
     if (!blob) {
-      throw new Error(`Blob not found: ${key}`);
+      // An HttpException, so the client gets a 404 rather than the
+      // generic 500 that every plain Error has produced since S0.1.
+      throw new NotFoundException(`Blob not found: ${key}`);
     }
     return Readable.from(blob.data);
   }

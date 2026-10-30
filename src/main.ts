@@ -6,16 +6,25 @@ import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './common/filters/http-exception.filter';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor';
 import helmet from 'helmet';
+// CommonJS function export; the project has no esModuleInterop, so a
+// default import would compile to `undefined` at runtime.
+import * as cookieParser from 'cookie-parser';
+import { corsOptions, parseFrontendOrigin } from './config/cors.config';
+import { parseTrustedProxies } from './common/http/client-ip';
+import { ContextLogger } from './common/logger/context-logger';
 
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
-    logger: ['error', 'warn', 'log', 'debug', 'verbose'],
+    // B7b-2: same levels and format; adds [req:<id>] to lines logged during a request.
+    logger: new ContextLogger({ logLevels: ['error', 'warn', 'log', 'debug', 'verbose'] }),
   });
 
-  // Trust the first proxy (Next.js frontend) — needed for rate limiter to see real client IPs
-  app.set('trust proxy', 1);
+  // B6: trust exactly the proxies listed in TRUSTED_PROXIES (default
+  // loopback,uniquelocal — the Next.js container on the Docker network).
+  // Validated at startup; see common/http/client-ip.ts for the chain.
+  app.set('trust proxy', parseTrustedProxies(process.env.TRUSTED_PROXIES));
 
   // ─── Startup Environment Check ─────────────────────────────────
   const nodeEnv = process.env.NODE_ENV || 'development';
@@ -57,13 +66,13 @@ async function bootstrap() {
   // Global response interceptor
   app.useGlobalInterceptors(new ResponseInterceptor());
 
-  // CORS — environment-based origin (never wildcard in production with credentials)
-  const corsOrigin = process.env.FRONTEND_URL || 'http://localhost:4000';
-  app.enableCors({
-    origin: corsOrigin,
-    methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
-    credentials: true,
-  });
+  // B3: parse cookies (mm_rt / mm_csrf). Unsigned — the refresh token is
+  // a signed JWT already, and mm_csrf is only ever compared, never trusted.
+  app.use(cookieParser());
+
+  // CORS — one exact origin, never reflected or wildcarded (B3).
+  // FRONTEND_URL is validated at startup (env.validation.ts).
+  app.enableCors(corsOptions(parseFrontendOrigin(process.env.FRONTEND_URL || 'http://localhost:4000')));
 
   // ─── Swagger / OpenAPI Documentation ───────────────────────────
   // Only expose /docs in non-production to prevent leaking API surface in prod

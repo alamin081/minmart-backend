@@ -33,7 +33,7 @@ import {
 import { normalizeProductType, SENSITIVE_FIELDS } from './utils/normalize-product-type';
 
 // Sanitization
-import * as sanitizeHtml from 'sanitize-html';
+import { sanitizeHtmlFragment } from '../common/security/rich-text.sanitizer';
 
 @Injectable()
 export class ProductDisplayService {
@@ -628,37 +628,10 @@ export class ProductDisplayService {
 
   /**
    * Sanitize admin-authored HTML content before persisting.
-   * Allows safe tags (formatting, links, lists, images) but strips scripts and event handlers.
+   * B7b-1: delegates to the shared rich-text sanitizer (one allowlist for
+   * every rich-text value; RichTextSubscriber applies it on every write too).
    */
   private sanitizeHtmlContent(html: string): string {
-    return sanitizeHtml(html, {
-      allowedTags: [
-        'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
-        'p', 'br', 'hr',
-        'strong', 'em', 'b', 'i', 'u', 's', 'del', 'ins',
-        'ul', 'ol', 'li',
-        'a', 'img',
-        'blockquote', 'pre', 'code',
-        'table', 'thead', 'tbody', 'tr', 'th', 'td',
-        'div', 'span',
-        'sub', 'sup',
-      ],
-      allowedAttributes: {
-        'a': ['href', 'target', 'rel', 'title'],
-        'img': ['src', 'alt', 'width', 'height'],
-        'td': ['colspan', 'rowspan'],
-        'th': ['colspan', 'rowspan'],
-        '*': ['class', 'style'],
-      },
-      allowedStyles: {
-        '*': {
-          'color': [/.*/],
-          'background-color': [/.*/],
-          'text-align': [/.*/],
-          'font-size': [/.*/],
-          'font-weight': [/.*/],
-        },
-      },
-    });
+    return sanitizeHtmlFragment(html);
   }
 }

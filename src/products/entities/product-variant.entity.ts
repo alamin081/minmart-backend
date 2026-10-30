@@ -6,6 +6,9 @@ import { Product } from './product.entity';
 import { ProductVariantAttributeValue } from './product-variant-attribute-value.entity';
 import { UnitType } from '../../common/enums/unit-type.enum';
 
+// Composite index maintained by SearchService.ensureSearchInfrastructure().
+// Declared here so the schema diff stops proposing to drop it.
+@Index('idx_variants_product_active', ['product', 'is_active'])
 @Entity('product_variants')
 @Check('"quantity" > 0 OR "quantity" IS NULL')
 export class ProductVariant {

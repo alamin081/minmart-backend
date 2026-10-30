@@ -2,7 +2,9 @@ import { Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Order } from './entities/order.entity';
-import { OrderItemSnapshot } from './interfaces/order-item-snapshot.interface';
+import { OrderItemSnapshot, Invoice } from './interfaces/order-item-snapshot.interface';
+import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
+import { canAccessOwnedResource } from '../common/helpers/ownership.helper';
 
 /**
  * InvoiceService — Generates invoice data from SNAPSHOT fields only.
@@ -21,14 +23,32 @@ export class InvoiceService {
   /**
    * Generate a complete invoice from snapshot data.
    * Returns structured JSON suitable for rendering or PDF generation.
+   *
+   * An invoice carries the customer's name, email, phone and shipping
+   * address, so it is readable only by the order's owner and by staff.
+   * Everyone else gets a 404, matching OrdersService.findOneForRequester()
+   * so that order ids cannot be probed.
    */
-  async generateInvoice(orderId: number): Promise<any> {
+  async generateInvoice(orderId: number, requester: JwtPayload): Promise<Invoice> {
     const order = await this.orderRepo.findOne({
       where: { id: orderId },
       relations: ['items', 'user', 'status_history'],
     });
 
     if (!order) {
+      throw new NotFoundException('Order not found');
+    }
+
+    if (
+      !canAccessOwnedResource({
+        requesterId: requester?.sub,
+        requesterRole: requester?.role,
+        ownerId: order.user?.id,
+      })
+    ) {
+      this.logger.warn(
+        `Blocked invoice read: user ${requester?.sub} (${requester?.role}) requested invoice for order ${orderId}`,
+      );
       throw new NotFoundException('Order not found');
     }
 

@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
   Logger,
 } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -18,8 +19,16 @@ import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
 import { OrderStatus, ORDER_STATUS_TRANSITIONS } from '../common/enums/order-status.enum';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
+import { OrderQueryDto, PAYMENT_STATUS_NONE } from './dto/order-query.dto';
 import { PaginatedResult } from '../common/interfaces/paginated-result.interface';
 import { VariantAttributeSnapshot } from './interfaces/order-item-snapshot.interface';
+import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
+import { canAccessOwnedResource } from '../common/helpers/ownership.helper';
+import { resolveSortColumn, ORDER_SORT_COLUMNS } from '../common/helpers/sort.helper';
+import {
+  dhakaDateStartUtc,
+  dhakaDateEndUtcExclusive,
+} from '../common/helpers/timezone.helper';
 
 import { CouponsService } from '../coupons/coupons.service';
 
@@ -126,7 +135,7 @@ export class OrdersService {
 
       const orderData = queryRunner.manager.create(Order, {
         order_number: orderNumber,
-        user: { id: userId } as any,
+        user: { id: userId },
         status: OrderStatus.PENDING,
         total_amount: totalAmount,
         discount_amount: totalDiscount + couponDiscount,
@@ -146,7 +155,7 @@ export class OrdersService {
       const history = queryRunner.manager.create(OrderStatusHistory, {
         order: savedOrder,
         to_status: OrderStatus.PENDING,
-        changed_by: { id: userId } as any,
+        changed_by: { id: userId },
         note: 'Order created',
       });
       await queryRunner.manager.save(OrderStatusHistory, history);
@@ -245,7 +254,33 @@ export class OrdersService {
   /**
    * Cancel order with stock release
    */
-  async cancel(orderId: number, userId: number, reason?: string): Promise<Order> {
+  async cancel(orderId: number, requester: JwtPayload, reason?: string): Promise<Order> {
+    // Ownership is settled BEFORE the transaction opens, so an
+    // unauthorised caller never reaches the stock-release path.
+    // A write gets a 403 (actionable for the caller); only a genuinely
+    // missing order is a 404.
+    const existing = await this.orderRepo.findOne({
+      where: { id: orderId },
+      relations: ['user'],
+    });
+
+    if (!existing) {
+      throw new NotFoundException('Order not found');
+    }
+
+    if (
+      !canAccessOwnedResource({
+        requesterId: requester?.sub,
+        requesterRole: requester?.role,
+        ownerId: existing.user?.id,
+      })
+    ) {
+      this.logger.warn(
+        `Blocked order cancel: user ${requester?.sub} (${requester?.role}) tried to cancel order ${orderId}`,
+      );
+      throw new ForbiddenException('You do not have permission to cancel this order');
+    }
+
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
@@ -276,7 +311,7 @@ export class OrdersService {
         order,
         from_status: previousStatus,
         to_status: OrderStatus.CANCELLED,
-        changed_by: { id: userId } as any,
+        changed_by: { id: requester.sub },
         note: reason || 'Cancelled by user',
       });
       await queryRunner.manager.save(OrderStatusHistory, history);
@@ -324,25 +359,115 @@ export class OrdersService {
   /**
    * Get all orders (admin) with pagination
    */
-  async findAll(
-    query: PaginationQueryDto & { status?: OrderStatus },
-  ): Promise<PaginatedResult<Order>> {
-    const { page = 1, limit = 20, sortBy = 'created_at', sortOrder = 'DESC', status } = query;
+  async findAll(query: OrderQueryDto): Promise<PaginatedResult<Order>> {
+    const {
+      page = 1,
+      limit = 20,
+      sortBy = 'created_at',
+      sortOrder = 'DESC',
+      status,
+      payment_status: paymentStatus,
+      search,
+      start_date: startDate,
+      end_date: endDate,
+      user_id: userId,
+    } = query;
 
+    // Only to-one relations are joined here. `order.items` is to-many:
+    // joining it alongside skip/take forces TypeORM into a three-query
+    // strategy (distinct-ids, then data, then count) to avoid row
+    // fan-out. Line items are not shown in the list, so leaving them out
+    // keeps this to one data query plus one count query. The detail
+    // endpoint still loads them.
     const qb = this.orderRepo
       .createQueryBuilder('order')
-      .leftJoinAndSelect('order.user', 'user')
-      .leftJoinAndSelect('order.items', 'items')
-      .leftJoinAndSelect('items.product', 'product')
-      .leftJoinAndSelect('items.variant', 'variant');
+      .leftJoin('order.user', 'user')
+      .addSelect(['user.id', 'user.full_name', 'user.phone', 'user.email'])
+      .leftJoin('order.payment', 'payment')
+      // Deliberately NOT leftJoinAndSelect: gateway_response (jsonb) and
+      // gateway_url must never reach the list payload.
+      .addSelect([
+        'payment.id',
+        'payment.status',
+        'payment.transaction_id',
+        'payment.payment_method',
+        'payment.paid_at',
+      ]);
 
     if (status) {
       qb.andWhere('order.status = :status', { status });
     }
 
-    qb.orderBy(`order.${sortBy}`, sortOrder as 'ASC' | 'DESC')
-      .skip((page - 1) * limit)
-      .take(limit);
+    // Powers the customer detail page's order history. Filtering on the
+    // FK column rather than the joined alias keeps the predicate on the
+    // index over orders.user_id.
+    if (userId) {
+      qb.andWhere('order.user_id = :userId', { userId });
+    }
+
+    // Order Status and Payment Status are independent lifecycles and are
+    // filtered independently.
+    if (paymentStatus === PAYMENT_STATUS_NONE) {
+      // No payments row at all — every COD order. NOT the same as PENDING.
+      qb.andWhere('payment.id IS NULL');
+    } else if (paymentStatus) {
+      // Narrows the LEFT JOIN to rows that have a payment, which is what
+      // an explicit status means. Parameterised, never interpolated.
+      qb.andWhere('payment.status = :paymentStatus', { paymentStatus });
+    }
+
+    if (search) {
+      // Bracketed so it ANDs with the other filters as one unit rather
+      // than letting the trailing ORs widen them. The order number is
+      // matched even when the order has no user, so a guest or
+      // anonymised order is still findable by its number.
+      qb.andWhere(
+        `(order.order_number ILIKE :search
+          OR user.full_name ILIKE :search
+          OR user.email ILIKE :search
+          OR user.phone ILIKE :search)`,
+        { search: `%${search}%` },
+      );
+    }
+
+    // Dates arrive as Asia/Dhaka calendar days and are converted to UTC
+    // instants here, because created_at stores UTC. Comparing the raw
+    // column against instants keeps the predicate sargable, so the
+    // index on orders.created_at is still usable — wrapping the column
+    // in AT TIME ZONE would force a sequential scan.
+    if (startDate) {
+      const from = dhakaDateStartUtc(startDate);
+      // The DTO checks the shape; only here do we learn whether it is a
+      // real date. Reject rather than silently drop the filter, which
+      // would return every order and look like a working search.
+      if (!from) {
+        throw new BadRequestException('start_date is not a valid calendar date');
+      }
+      qb.andWhere('order.created_at >= :from', { from });
+    }
+
+    if (endDate) {
+      // Exclusive upper bound at 00:00 Dhaka the next day, so the whole
+      // of end_date is included without relying on 23:59:59 precision.
+      const to = dhakaDateEndUtcExclusive(endDate);
+      if (!to) {
+        throw new BadRequestException('end_date is not a valid calendar date');
+      }
+      qb.andWhere('order.created_at < :to', { to });
+    }
+
+    const sortColumn = resolveSortColumn(ORDER_SORT_COLUMNS, sortBy, 'created_at');
+    qb.orderBy(`order.${sortColumn}`, sortOrder);
+
+    // offset/limit, not skip/take. skip/take makes TypeORM run a
+    // separate DISTINCT-ids query before the data query whenever any
+    // join is present — three statements per page including the count.
+    // offset/limit applies LIMIT directly, giving one data query plus
+    // one count query. That is only correct because every join above is
+    // to-one, so a row can never fan out and no order is duplicated or
+    // pushed off the page. Re-adding a to-many join here MUST revert
+    // this to skip/take.
+    qb.offset((page - 1) * limit).limit(limit);
 
     const [data, total] = await qb.getManyAndCount();
 
@@ -373,15 +498,45 @@ export class OrdersService {
   }
 
   /**
-   * Get single order by ID
+   * Get single order by ID — UNCHECKED.
+   *
+   * Performs no ownership or role check, so it must never back an HTTP
+   * route directly. Internal/system callers only (e.g. notification
+   * fan-out). Request-scoped reads go through findOneForRequester().
    */
   async findOne(id: number): Promise<Order> {
     const order = await this.orderRepo.findOne({
       where: { id },
-      relations: ['items', 'items.product', 'items.variant', 'user', 'status_history', 'status_history.changed_by'],
+      relations: ['items', 'items.product', 'items.variant', 'user', 'payment', 'status_history', 'status_history.changed_by'],
     });
 
     if (!order) {
+      throw new NotFoundException('Order not found');
+    }
+
+    return order;
+  }
+
+  /**
+   * Get a single order on behalf of an authenticated requester.
+   *
+   * The owner and staff get the order. Everyone else gets a 404 rather
+   * than a 403: order ids are sequential, so a 403 would confirm that a
+   * given order exists and let an attacker count the shop's orders.
+   */
+  async findOneForRequester(id: number, requester: JwtPayload): Promise<Order> {
+    const order = await this.findOne(id);
+
+    if (
+      !canAccessOwnedResource({
+        requesterId: requester?.sub,
+        requesterRole: requester?.role,
+        ownerId: order.user?.id,
+      })
+    ) {
+      this.logger.warn(
+        `Blocked order read: user ${requester?.sub} (${requester?.role}) requested order ${id}`,
+      );
       throw new NotFoundException('Order not found');
     }
 
@@ -506,7 +661,7 @@ export class OrdersService {
       order,
       from_status: fromStatus || undefined,
       to_status: toStatus,
-      changed_by: { id: changedBy } as any,
+      changed_by: { id: changedBy },
       note,
     });
     await this.statusHistoryRepo.save(history);

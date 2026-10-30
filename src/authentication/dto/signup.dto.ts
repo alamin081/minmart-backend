@@ -4,10 +4,10 @@ import {
   IsOptional,
   IsEmail,
   IsMobilePhone,
-  MinLength,
   MaxLength,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsAcceptablePassword, PASSWORD_MAX_BYTES } from '../../common/validators/password-policy';
 
 export class SignupDto {
   @ApiPropertyOptional({ description: 'Full name of the user', example: 'Md Alamin', maxLength: 100 })
@@ -26,10 +26,11 @@ export class SignupDto {
   @IsMobilePhone('bn-BD', {}, { message: 'Must be a valid Bangladeshi phone number' })
   phone: string;
 
-  @ApiProperty({ description: 'Account password (min 6 chars)', example: 'SecurePass123', minLength: 6, maxLength: 50 })
+  // B7b-1: 8–72 bytes, not a common password (password-policy.ts).
+  @ApiProperty({ description: 'Account password (8–72 chars, not a common password)', example: 'Kh4la-Rice-Dhaka', minLength: 8, maxLength: PASSWORD_MAX_BYTES })
   @IsNotEmpty({ message: 'Password is required' })
-  @MinLength(6, { message: 'Password must be at least 6 characters' })
-  @MaxLength(50)
+  @IsString()
+  @IsAcceptablePassword()
   password: string;
 
   @ApiPropertyOptional({ description: 'Default address', example: 'Mirpur-10, Dhaka', maxLength: 500 })

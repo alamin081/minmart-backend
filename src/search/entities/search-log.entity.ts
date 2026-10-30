@@ -12,6 +12,14 @@ import {
  * - Zero-result queries
  * - Click-through tracking
  */
+// Maintained by SearchService.ensureSearchInfrastructure(); declared
+// here so the schema diff stops proposing to drop it.
+//
+// Deliberately NOT declared: idx_search_logs_normalized. It is an exact
+// duplicate of the index the @Index() on normalized_query already
+// creates (IDX_38e082e19524deb0e40b37d018), so declaring it would
+// legitimise a redundant index rather than remove it.
+@Index('idx_search_logs_created', ['created_at'])
 @Entity('search_logs')
 export class SearchLog {
   @PrimaryGeneratedColumn()

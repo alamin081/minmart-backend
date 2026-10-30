@@ -1,9 +1,11 @@
 import {
   Controller, Post, Patch, Get, Param, Body,
-  ParseIntPipe, UseGuards,
+  ParseIntPipe, UseGuards, NotFoundException,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam, ApiBody } from '@nestjs/swagger';
 import { DeliveryService } from './delivery.service';
+import { DeliveryAccessService, canSeeDelivery } from './delivery-access.service';
+import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
@@ -14,7 +16,10 @@ import { ApiStandardErrors } from '../common/swagger';
 @ApiBearerAuth('access-token')
 @Controller('deliveries')
 export class DeliveryController {
-  constructor(private readonly deliveryService: DeliveryService) {}
+  constructor(
+    private readonly deliveryService: DeliveryService,
+    private readonly deliveryAccess: DeliveryAccessService,
+  ) {}
 
   @Post('assign')
   @UseGuards(RolesGuard)
@@ -65,11 +70,24 @@ export class DeliveryController {
     return this.deliveryService.getMyDeliveries(agentId);
   }
 
+  /**
+   * The response carries the agent's user record and the order's
+   * shipping details, so it is limited to the order's owner, staff and
+   * the assigned agent. Anyone else gets the same 404 as for an order
+   * that does not exist, so ids cannot be probed.
+   */
   @Get('order/:orderId')
-  @ApiOperation({ summary: 'Get delivery details by order ID' })
+  @ApiOperation({ summary: 'Get delivery details by order ID (owner, staff or assigned agent)' })
   @ApiParam({ name: 'orderId', description: 'Order ID', example: 1 })
   @ApiStandardErrors()
-  getByOrderId(@Param('orderId', ParseIntPipe) orderId: number) {
+  async getByOrderId(
+    @Param('orderId', ParseIntPipe) orderId: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    const ctx = await this.deliveryAccess.forOrder(orderId);
+    if (!ctx || !canSeeDelivery(user, ctx)) {
+      throw new NotFoundException('Delivery not found');
+    }
     return this.deliveryService.getByOrderId(orderId);
   }
 }

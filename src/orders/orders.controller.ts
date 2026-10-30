@@ -7,6 +7,7 @@ import { OrdersService } from './orders.service';
 import { InvoiceService } from './invoice.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
+import { OrderQueryDto } from './dto/order-query.dto';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
@@ -14,6 +15,7 @@ import { Role } from '../common/enums/role.enum';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { OrderStatus } from '../common/enums/order-status.enum';
 import { ApiStandardErrors } from '../common/swagger';
+import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
 
 @ApiTags('Orders')
 @ApiBearerAuth('access-token')
@@ -40,7 +42,7 @@ export class OrdersController {
   @ApiOperation({ summary: 'List all orders (Admin/Manager)' })
   @ApiQuery({ name: 'status', required: false, enum: OrderStatus, description: 'Filter by order status' })
   @ApiStandardErrors()
-  findAll(@Query() query: PaginationQueryDto & { status?: OrderStatus }) {
+  findAll(@Query() query: OrderQueryDto) {
     return this.ordersService.findAll(query);
   }
 
@@ -55,11 +57,18 @@ export class OrdersController {
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Get order by ID' })
+  @ApiOperation({
+    summary: 'Get order by ID (owner or Admin/Manager)',
+    description:
+      'Returns 404 — not 403 — when the caller neither owns the order nor is staff, so sequential order ids cannot be probed.',
+  })
   @ApiParam({ name: 'id', description: 'Order ID', example: 1 })
   @ApiStandardErrors()
-  findOne(@Param('id', ParseIntPipe) id: number) {
-    return this.ordersService.findOne(id);
+  findOne(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() requester: JwtPayload,
+  ) {
+    return this.ordersService.findOneForRequester(id, requester);
   }
 
   /**
@@ -67,11 +76,18 @@ export class OrdersController {
    * Works even if the product/variant has been deleted.
    */
   @Get(':id/invoice')
-  @ApiOperation({ summary: 'Generate order invoice from snapshot data' })
+  @ApiOperation({
+    summary: 'Generate order invoice from snapshot data (owner or Admin/Manager)',
+    description:
+      'Returns 404 — not 403 — when the caller neither owns the order nor is staff.',
+  })
   @ApiParam({ name: 'id', description: 'Order ID', example: 1 })
   @ApiStandardErrors()
-  getInvoice(@Param('id', ParseIntPipe) id: number) {
-    return this.invoiceService.generateInvoice(id);
+  getInvoice(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() requester: JwtPayload,
+  ) {
+    return this.invoiceService.generateInvoice(id, requester);
   }
 
   @Patch(':id/status')
@@ -89,15 +105,19 @@ export class OrdersController {
   }
 
   @Post(':id/cancel')
-  @ApiOperation({ summary: 'Cancel an order' })
+  @ApiOperation({
+    summary: 'Cancel an order (owner or Admin/Manager)',
+    description:
+      'Returns 403 when the order exists but the caller may not cancel it; a write is actionable for the caller, unlike a read.',
+  })
   @ApiParam({ name: 'id', description: 'Order ID', example: 1 })
   @ApiBody({ schema: { type: 'object', properties: { reason: { type: 'string', example: 'Changed my mind' } } } })
   @ApiStandardErrors()
   cancelOrder(
     @Param('id', ParseIntPipe) id: number,
-    @CurrentUser('sub') userId: number,
+    @CurrentUser() requester: JwtPayload,
     @Body('reason') reason?: string,
   ) {
-    return this.ordersService.cancel(id, userId, reason);
+    return this.ordersService.cancel(id, requester, reason);
   }
 }

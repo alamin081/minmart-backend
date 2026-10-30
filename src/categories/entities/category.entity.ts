@@ -12,6 +12,12 @@ import {
 import { Product } from '../../products/entities/product.entity';
 import { SoftDeletableEntity } from '../../common/entities/soft-deletable.entity';
 
+// Partial index over soft-deleted rows, created by migration
+// 1725100000000-AddDeletedByAndPartialIndexes. Declared here so the
+// schema diff matches the migration instead of proposing to drop it
+// once that migration has run. TypeORM's IndexOptions.where reproduces
+// the migration's WHERE clause exactly.
+@Index('idx_categories_deleted_at', ['deleted_at'], { where: '"deleted_at" IS NOT NULL' })
 @Entity('categories')
 @Index('IDX_categories_parent_slug', ['parent', 'slug'], { unique: true })
 export class Category extends SoftDeletableEntity {

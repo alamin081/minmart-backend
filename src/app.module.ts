@@ -9,10 +9,14 @@ import { APP_GUARD } from '@nestjs/core';
 import { JwtModule } from '@nestjs/jwt';
 import { getDatabaseConfig } from './config/database.config';
 import { validateEnvironment } from './config/env.validation';
+import { DEFAULT_ACCESS_EXPIRY } from './authentication/token-policy';
 
 // Common
 import { RequestLoggerMiddleware } from './common/middleware/request-logger.middleware';
+import { RequestContextMiddleware } from './common/middleware/request-context.middleware';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
+import { CsrfGuard } from './common/guards/csrf.guard';
+import { MustChangePasswordGuard } from './common/guards/must-change-password.guard';
 import { HealthController } from './common/controllers/health.controller';
 
 // Existing Modules
@@ -53,6 +57,9 @@ import { HomepageLayoutsModule } from './homepage-layouts/homepage-layouts.modul
 import { ProductDisplayModule } from './product-display/product-display.module';
 import { StorageModule } from './storage/storage.module';
 import { SessionsModule } from './sessions/sessions.module';
+import { RedisModule } from './redis/redis.module';
+import { REDIS_CLIENT } from './redis/redis.constants';
+import { getThrottlerConfig } from './config/throttler.config';
 
 @Module({
   imports: [
@@ -62,6 +69,9 @@ import { SessionsModule } from './sessions/sessions.module';
       validate: validateEnvironment,
     }),
 
+    // ─── Redis (shared client; off unless REDIS_ENABLED=true) ──
+    RedisModule,
+
     // ─── Event Emitter ────────────────────────────────────────
     EventEmitterModule.forRoot(),
 
@@ -69,12 +79,11 @@ import { SessionsModule } from './sessions/sessions.module';
     ScheduleModule.forRoot(),
 
     // ─── Rate Limiting ────────────────────────────────────────
+    // Limits are unchanged; only where the counters live is new: shared
+    // in Redis when it is up, this instance's memory when it is not.
     ThrottlerModule.forRootAsync({
-      inject: [ConfigService],
-      useFactory: (config: ConfigService) => ([{
-        ttl: config.get<number>('THROTTLE_TTL') || 60000,
-        limit: config.get<number>('THROTTLE_LIMIT') || 100,
-      }]),
+      inject: [ConfigService, REDIS_CLIENT],
+      useFactory: getThrottlerConfig,
     }),
 
     // ─── Database ─────────────────────────────────────────────
@@ -106,7 +115,7 @@ import { SessionsModule } from './sessions/sessions.module';
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
         secret: config.get<string>('JWT_SECRET'),
-        signOptions: { expiresIn: config.get<string>('JWT_ACCESS_EXPIRY') || '15m' },
+        signOptions: { expiresIn: config.get<string>('JWT_ACCESS_EXPIRY') || DEFAULT_ACCESS_EXPIRY },
       }),
       global: true,
     }),
@@ -162,10 +171,15 @@ import { SessionsModule } from './sessions/sessions.module';
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
     },
+    // B3: double-submit CSRF, only where the mm_rt cookie is the credential
+    { provide: APP_GUARD, useClass: CsrfGuard },
+    // B5b: 403 PASSWORD_CHANGE_REQUIRED after an admin-assisted reset
+    { provide: APP_GUARD, useClass: MustChangePasswordGuard },
   ],
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
-    consumer.apply(RequestLoggerMiddleware).forRoutes('{*path}');
+    // B7b-2: correlation id first, so the access-log line carries it too.
+    consumer.apply(RequestContextMiddleware, RequestLoggerMiddleware).forRoutes('{*path}');
   }
 }
