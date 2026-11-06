@@ -19,6 +19,8 @@ import { UnitType } from '../common/enums/unit-type.enum';
 import { formatUnit, validateQuantityForUnit } from '../common/utils/unit.utils';
 import { formatUnitWithAutoConversion, compareQuantities } from '../common/utils/unit-conversion.utils';
 import { hasDiscount, calculateDiscountPercent } from '../common/helpers/pricing.helper';
+import { isStaffRole } from '../common/helpers/ownership.helper';
+import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
 
 @Injectable()
 export class ProductsService {
@@ -153,7 +155,14 @@ export class ProductsService {
     }
   }
 
-  async findAll(filters: ProductFilterDto): Promise<PaginatedResult<any>> {
+  /**
+   * List products. `viewer` is the caller (undefined when anonymous).
+   *
+   * T0 (ACR-005, audit E6): `include_deleted` (trash view) and `status`
+   * are honoured only for staff. Everyone else always gets ACTIVE,
+   * not-deleted products, whatever they send.
+   */
+  async findAll(filters: ProductFilterDto, viewer?: JwtPayload): Promise<PaginatedResult<any>> {
     const {
       page = 1,
       limit = 20,
@@ -166,10 +175,11 @@ export class ProductsService {
       min_rating,
       in_stock,
       is_featured,
-      status,
       tags,
-      include_deleted,
     } = filters;
+    const staff = isStaffRole(viewer?.role);
+    const include_deleted = staff && filters.include_deleted === true;
+    const status = staff ? filters.status : undefined;
 
     const qb = this.productRepository
       .createQueryBuilder('product')
@@ -215,9 +225,11 @@ export class ProductsService {
       qb.andWhere('product.average_rating >= :min_rating', { min_rating });
     }
 
+    // T0 (ACR-006): stock lives in warehouse_stock (entity WarehouseStock);
+    // the legacy `inventory` table is empty
     if (in_stock === 'true' || in_stock === '1') {
       qb.andWhere(
-        'EXISTS (SELECT 1 FROM inventory inv WHERE inv.product_id = product.id AND inv.stock - inv.reserved_stock > 0)',
+        'EXISTS (SELECT 1 FROM warehouse_stock ws WHERE ws.product_id = product.id AND ws.stock - ws.reserved_stock > 0)',
       );
     }
 
@@ -286,6 +298,19 @@ export class ProductsService {
     }
 
     return this.transformProductResponse(product);
+  }
+
+  /**
+   * GET /products/:id on behalf of the caller (T0, audit E6). Staff see
+   * any product that is not deleted; everyone else only ACTIVE ones, and
+   * the same 404 as for a missing id otherwise.
+   */
+  async findOneForViewer(id: number, viewer?: JwtPayload): Promise<any> {
+    const product = await this.findOne(id);
+    if (!isStaffRole(viewer?.role) && product.status !== 'ACTIVE') {
+      throw new NotFoundException('Product not found');
+    }
+    return product;
   }
 
   async update(id: number, dto: UpdateProductDto): Promise<any> {
@@ -451,7 +476,8 @@ export class ProductsService {
     const checks = [
       `SELECT 1 FROM order_items WHERE variant_id = $1 LIMIT 1`,
       `SELECT 1 FROM purchase_order_items WHERE variant_id = $1 LIMIT 1`,
-      `SELECT 1 FROM inventory WHERE variant_id = $1 LIMIT 1`,
+      // T0 (ACR-006): warehouse_stock, not the empty legacy `inventory` table
+      `SELECT 1 FROM warehouse_stock WHERE variant_id = $1 LIMIT 1`,
       `SELECT 1 FROM stock_movements WHERE variant_id = $1 LIMIT 1`,
     ];
 

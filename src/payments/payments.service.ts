@@ -20,7 +20,8 @@ import {
   SAFE_GATEWAY_TOKEN,
 } from './interfaces/sslcommerz-validation.interface';
 import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
-import { canAccessOwnedResource } from '../common/helpers/ownership.helper';
+import { canAccessOwnedResource, isStaffRole } from '../common/helpers/ownership.helper';
+import { CustomerPaymentView, toCustomerPayment } from './payment-views';
 
 @Injectable()
 export class PaymentsService {
@@ -555,8 +556,11 @@ export class PaymentsService {
    * Exposes transaction ids and amounts, so it is readable only by the
    * order's owner and by staff. Everyone else gets a 404, matching the
    * order and invoice reads so that order ids cannot be probed.
+   *
+   * Staff get the full row; the owner gets toCustomerPayment() (T0,
+   * ACR-010): no raw gateway response, gateway URL or nested order/user.
    */
-  async getByOrderId(orderId: number, requester: JwtPayload): Promise<Payment> {
+  async getByOrderId(orderId: number, requester: JwtPayload): Promise<Payment | CustomerPaymentView> {
     const payment = await this.paymentRepo.findOne({
       where: { order: { id: orderId } },
       relations: ['order', 'order.user'],
@@ -579,6 +583,6 @@ export class PaymentsService {
       throw new NotFoundException('Payment not found for this order');
     }
 
-    return payment;
+    return isStaffRole(requester?.role) ? payment : toCustomerPayment(payment);
   }
 }

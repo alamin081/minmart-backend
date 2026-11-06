@@ -4,7 +4,9 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam, ApiBody } from '@nestjs/swagger';
 import { DeliveryService } from './delivery.service';
-import { DeliveryAccessService, canSeeDelivery } from './delivery-access.service';
+import { DeliveryAccessService, canSeeDelivery, isAssignedAgent } from './delivery-access.service';
+import { isStaffRole } from '../common/helpers/ownership.helper';
+import { toCustomerDelivery } from './delivery-views';
 import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -88,6 +90,9 @@ export class DeliveryController {
     if (!ctx || !canSeeDelivery(user, ctx)) {
       throw new NotFoundException('Delivery not found');
     }
-    return this.deliveryService.getByOrderId(orderId);
+    const delivery = await this.deliveryService.getByOrderId(orderId);
+    // T0 (ACR-010): staff and the assigned rider get the full row; the
+    // order's owner gets the customer view (rider name only)
+    return isStaffRole(user.role) || isAssignedAgent(user, ctx) ? delivery : toCustomerDelivery(delivery);
   }
 }

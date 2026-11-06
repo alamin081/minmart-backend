@@ -31,17 +31,35 @@ export class JwtAuthGuard implements CanActivate {
       context.getClass(),
     ]);
 
-    if (isPublic) {
-      return true;
-    }
-
     const request: Request = context.switchToHttp().getRequest();
     const token = this.extractTokenFromHeader(request);
+
+    if (isPublic) {
+      // T0: a public route still recognises a valid access token, so the
+      // response can be shaped by role (staff keep cost_price, trash and
+      // status filters on GET /products). The token gets the full check
+      // below; any failure leaves the caller anonymous, so a public route
+      // never answers 401.
+      if (token) {
+        try {
+          (request as any).user = await this.authenticate(token);
+        } catch {
+          // anonymous
+        }
+      }
+      return true;
+    }
 
     if (!token) {
       throw new UnauthorizedException('Authentication token is required');
     }
 
+    (request as any).user = await this.authenticate(token);
+    return true;
+  }
+
+  /** Verifies an access token and its session; throws UnauthorizedException otherwise. */
+  private async authenticate(token: string): Promise<JwtPayload> {
     try {
       const payload = await this.jwtService.verifyAsync<JwtPayload>(token, {
         secret: this.configService.get<string>('JWT_SECRET'),
@@ -83,9 +101,7 @@ export class JwtAuthGuard implements CanActivate {
         }
       }
 
-      // Attach user payload to request
-      (request as any).user = payload;
-      return true;
+      return payload;
     } catch (err) {
       if (err instanceof UnauthorizedException) throw err;
       throw new UnauthorizedException('Invalid or expired token');

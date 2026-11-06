@@ -16,6 +16,7 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Role } from '../common/enums/role.enum';
 import { ApiStandardErrors } from '../common/swagger';
+import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
 
 @ApiTags('Products')
 @Controller('products')
@@ -36,10 +37,13 @@ export class ProductsController {
 
   @Public()
   @Get()
-  @ApiOperation({ summary: 'List products with filtering, sorting, and pagination' })
+  @ApiOperation({
+    summary: 'List products with filtering, sorting, and pagination',
+    description: 'status and include_deleted are honoured only for staff (a valid staff access token); other callers always get ACTIVE, not-deleted products. cost_price is returned to staff only.',
+  })
   @ApiStandardErrors()
-  findAll(@Query() filters: ProductFilterDto) {
-    return this.productsService.findAll(filters);
+  findAll(@Query() filters: ProductFilterDto, @CurrentUser() viewer?: JwtPayload) {
+    return this.productsService.findAll(filters, viewer);
   }
 
   // ─── Named routes (MUST be before :id) ─────────────────────────
@@ -50,8 +54,8 @@ export class ProductsController {
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'List soft-deleted products (Trash view — Admin/Manager)' })
   @ApiStandardErrors()
-  findTrashed(@Query() filters: ProductFilterDto) {
-    return this.productsService.findAll({ ...filters, include_deleted: true });
+  findTrashed(@Query() filters: ProductFilterDto, @CurrentUser() viewer: JwtPayload) {
+    return this.productsService.findAll({ ...filters, include_deleted: true }, viewer);
   }
 
   @Public()
@@ -100,11 +104,14 @@ export class ProductsController {
 
   @Public()
   @Get(':id')
-  @ApiOperation({ summary: 'Get product by ID with variants and details' })
+  @ApiOperation({
+    summary: 'Get product by ID with variants and details',
+    description: 'Non-staff callers get 404 for a product that is not ACTIVE. cost_price is returned to staff only.',
+  })
   @ApiParam({ name: 'id', description: 'Product ID', example: 1 })
   @ApiStandardErrors()
-  findOne(@Param('id', ParseIntPipe) id: number) {
-    return this.productsService.findOne(id);
+  findOne(@Param('id', ParseIntPipe) id: number, @CurrentUser() viewer?: JwtPayload) {
+    return this.productsService.findOneForViewer(id, viewer);
   }
 
   @Patch(':id')
