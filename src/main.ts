@@ -5,6 +5,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './common/filters/http-exception.filter';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor';
+import { CustomerViewInterceptor } from './common/interceptors/customer-view.interceptor';
 import helmet from 'helmet';
 // CommonJS function export; the project has no esModuleInterop, so a
 // default import would compile to `undefined` at runtime.
@@ -63,8 +64,9 @@ async function bootstrap() {
   // Global exception filter
   app.useGlobalFilters(new GlobalExceptionFilter());
 
-  // Global response interceptor
-  app.useGlobalInterceptors(new ResponseInterceptor());
+  // Global response interceptor; T0: staff-only fields (cost_price) are
+  // removed for every caller who is not staff
+  app.useGlobalInterceptors(new ResponseInterceptor(), new CustomerViewInterceptor());
 
   // B3: parse cookies (mm_rt / mm_csrf). Unsigned — the refresh token is
   // a signed JWT already, and mm_csrf is only ever compared, never trusted.

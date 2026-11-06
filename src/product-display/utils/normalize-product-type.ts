@@ -1,3 +1,5 @@
+import { STAFF_ONLY_FIELDS } from '../../common/serialization/staff-only-fields';
+
 /**
  * Product Type Normalizer — maps free-text product_type values
  * to canonical template keys via lowercase/trim + synonym map.
@@ -131,5 +133,9 @@ export const CANONICAL_PRODUCT_TYPES = [
   'cleaning',
 ] as const;
 
-/** Fields that must NEVER be exposed to customers, regardless of config */
-export const SENSITIVE_FIELDS = ['cost_price', 'sku'] as const;
+/**
+ * Fields that must NEVER be exposed to customers, regardless of config.
+ * cost_price comes from the response-wide list (T0); sku is blocked only
+ * in display configs, since invoices and order snapshots still carry it.
+ */
+export const SENSITIVE_FIELDS = [...STAFF_ONLY_FIELDS, 'sku'] as const;
