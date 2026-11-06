@@ -11,6 +11,7 @@ import { Reflector } from '@nestjs/core';
 import { Request } from 'express';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { AccountRecoveryService } from '../../authentication/account-recovery.service';
+import { ErrorCode, coded } from '../errors/error-codes';
 
 export const PASSWORD_CHANGE_REQUIRED = 'PASSWORD_CHANGE_REQUIRED';
 
@@ -53,7 +54,7 @@ export class MustChangePasswordGuard implements CanActivate {
       if (err instanceof HttpException) throw err;
       throw new ServiceUnavailableException('Please try again.');
     }
-    if (required) throw new ForbiddenException(PASSWORD_CHANGE_REQUIRED);
+    if (required) throw new ForbiddenException(coded(PASSWORD_CHANGE_REQUIRED, ErrorCode.PASSWORD_CHANGE_REQUIRED));
     return true;
   }
 }

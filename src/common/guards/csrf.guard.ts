@@ -9,6 +9,7 @@ import {
   readRefreshCookie,
   safeEqual,
 } from '../../authentication/auth-cookies';
+import { ErrorCode, coded } from '../errors/error-codes';
 
 /**
  * Marks a handler that accepts the mm_rt cookie as its credential.
@@ -71,7 +72,7 @@ export class CsrfGuard implements CanActivate {
     if (typeof bodyToken === 'string' && bodyToken !== '') return true;
 
     if (!safeEqual(req.headers[CSRF_HEADER], req.cookies?.[CSRF_COOKIE])) {
-      throw new ForbiddenException(CSRF_TOKEN_INVALID);
+      throw new ForbiddenException(coded(CSRF_TOKEN_INVALID, ErrorCode.CSRF_TOKEN_INVALID));
     }
     return true;
   }
