@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Post, HttpCode, HttpStatus, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiHeader } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import {
   CookieSettings,
@@ -57,6 +57,14 @@ const RESET_THROTTLE = { default: { limit: 5, ttl: 15 * MINUTE } };
 const SIGNUP_THROTTLE = { default: { limit: 5, ttl: 15 * MINUTE } };
 
 @ApiTags('Auth')
+// AUTH-1: documented for the mobile contract (docs/mobile/MOBILE_AUTH_CONTRACT.md)
+@ApiHeader({
+  name: 'X-Client-Platform',
+  required: false,
+  enum: ['web', 'android', 'ios'],
+  description: 'android|ios opens a mobile session at login/signup (body tokens, no cookies, 30 d idle / 90 d absolute). Missing or unknown = web. Refresh follows the stored session, not this header.',
+})
+@ApiHeader({ name: 'X-App-Version', required: false, description: 'Mobile app version, e.g. 0.1.0 (stored on the session; [0-9A-Za-z._+-], max 32).' })
 @Controller('auth')
 export class AuthenticationController {
   constructor(private readonly authService: AuthenticationService) {}
