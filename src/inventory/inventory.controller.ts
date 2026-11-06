@@ -14,6 +14,8 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { Role } from '../common/enums/role.enum';
 import { Public } from '../common/decorators/public.decorator';
 import { ApiStandardErrors } from '../common/swagger';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
 
 @ApiTags('Inventory')
 @Controller('inventory')
@@ -230,11 +232,14 @@ export class InventoryController {
 
   @Public()
   @Get('product/:id')
-  @ApiOperation({ summary: 'Get inventory for a product (public)' })
+  @ApiOperation({
+    summary: 'Get inventory for a product (public)',
+    description: 'Non-staff callers get availability only per row (variant_id, stock, reserved_stock, available, low_stock_threshold, status); warehouse and variant details are staff-only.',
+  })
   @ApiParam({ name: 'id', description: 'Product ID', example: 1 })
   @ApiStandardErrors()
-  findByProduct(@Param('id', ParseIntPipe) id: number) {
-    return this.service.findByProduct(id);
+  findByProduct(@Param('id', ParseIntPipe) id: number, @CurrentUser() viewer?: JwtPayload) {
+    return this.service.findByProduct(id, viewer);
   }
 
   @Patch(':id')
@@ -301,11 +306,14 @@ export class InventoryController {
 
   @Public()
   @Get('variant/:id')
-  @ApiOperation({ summary: 'Get stock level for a variant (public)' })
+  @ApiOperation({
+    summary: 'Get stock level for a variant (public)',
+    description: 'Totals for everyone; the per-warehouse breakdown is returned to staff only (empty list otherwise).',
+  })
   @ApiParam({ name: 'id', description: 'Variant ID', example: 5 })
   @ApiStandardErrors()
-  getVariantStock(@Param('id', ParseIntPipe) id: number) {
-    return this.service.getVariantStock(id);
+  getVariantStock(@Param('id', ParseIntPipe) id: number, @CurrentUser() viewer?: JwtPayload) {
+    return this.service.getVariantStock(id, viewer);
   }
 
   @Get('variant/:id/movements')

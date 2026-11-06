@@ -20,9 +20,28 @@ import {
   ReleaseStockDto,
 } from './dto/create-inventory.dto';
 import { UpdateInventoryDto } from './dto/update-inventory.dto';
+import { isStaffRole } from '../common/helpers/ownership.helper';
+import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
 
 // Keep old name as alias for backward compat imports
 export { WarehouseStock as Inventory } from './entities/inventory.entity';
+
+/**
+ * One stock row as non-staff callers see it on GET /inventory/product/:id
+ * (T0, ACR-008): availability only — no warehouse, no variant details
+ * (cost_price), no internal bookkeeping columns.
+ */
+export interface PublicStockRow {
+  id: number;
+  variant_id: number | null;
+  /** Kept as { id } so web clients reading inv.variant?.id keep working. */
+  variant: { id: number } | null;
+  stock: number;
+  reserved_stock: number;
+  available: number;
+  low_stock_threshold: number;
+  status: string;
+}
 
 @Injectable()
 export class InventoryService {
@@ -384,7 +403,12 @@ export class InventoryService {
   // STOCK QUERY — Variant-level stock summary
   // ═══════════════════════════════════════════════════════════════
 
-  async getVariantStock(variantId: number): Promise<any> {
+  /**
+   * Stock summary for a variant. The per-warehouse breakdown (warehouse
+   * ids, names, per-site stock) is staff-only (T0, ACR-008); other callers
+   * get the totals with an empty `warehouses` list.
+   */
+  async getVariantStock(variantId: number, viewer?: JwtPayload): Promise<any> {
     const rows = await this.stockRepo.find({
       where: { variant: { id: variantId } },
       relations: ['warehouse'],
@@ -408,7 +432,7 @@ export class InventoryService {
       total_stock: totalStock,
       reserved,
       available: totalStock - reserved,
-      warehouses: rows.map((r) => ({
+      warehouses: !isStaffRole(viewer?.role) ? [] : rows.map((r) => ({
         warehouse_id: r.warehouse?.id,
         warehouse_name: r.warehouse?.name,
         stock: r.stock,
@@ -430,11 +454,27 @@ export class InventoryService {
 
 
 
-  async findByProduct(productId: number): Promise<WarehouseStock[]> {
-    return this.stockRepo.find({
+  /**
+   * Stock rows of a product. Staff get the full rows (variant, warehouse);
+   * everyone else gets PublicStockRow (T0, ACR-008).
+   */
+  async findByProduct(productId: number, viewer?: JwtPayload): Promise<WarehouseStock[] | PublicStockRow[]> {
+    const rows = await this.stockRepo.find({
       where: { product: { id: productId } },
       relations: ['variant', 'warehouse'],
     });
+    if (isStaffRole(viewer?.role)) return rows;
+
+    return rows.map((r) => ({
+      id: r.id,
+      variant_id: r.variant?.id ?? null,
+      variant: r.variant ? { id: r.variant.id } : null,
+      stock: r.stock,
+      reserved_stock: r.reserved_stock,
+      available: r.stock - r.reserved_stock,
+      low_stock_threshold: r.low_stock_threshold,
+      status: r.status,
+    }));
   }
 
   async update(id: number, dto: UpdateInventoryDto): Promise<WarehouseStock> {
