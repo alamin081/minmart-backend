@@ -41,6 +41,9 @@ lerna-debug.log*
 .env.test.local
 .env.production.local
 .env.local
+# backups of env files and any other *.bak copy (may hold secrets)
+.env.bak*
+*.bak*
 
 # temp directory
 .temp
