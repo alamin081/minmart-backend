@@ -100,6 +100,7 @@ describe('B3 — cookie transport (e2e)', () => {
     login: jest.Mock;
     signup: jest.Mock;
     refreshTokens: jest.Mock;
+    refreshTokenPlatform: jest.Mock;
     logout: jest.Mock;
     forgotPassword: jest.Mock;
     resetPassword: jest.Mock;
@@ -126,6 +127,8 @@ describe('B3 — cookie transport (e2e)', () => {
         return { message: 'Tokens refreshed successfully', rotated: true, access_token: 'a2', refresh_token: NEXT[refresh_token] };
       }),
       logout: jest.fn().mockResolvedValue({ message: 'Logged out successfully' }),
+      // AUTH-1: these tokens name web sessions (or none)
+      refreshTokenPlatform: jest.fn().mockResolvedValue(null),
       forgotPassword: jest.fn(),
       resetPassword: jest.fn(),
     };

@@ -52,6 +52,8 @@ describe('B5 — account & session endpoints (e2e)', () => {
       changePassword: jest.fn().mockResolvedValue({ message: 'Password changed successfully', access_token: 'a', refresh_token: RT }),
       me: jest.fn().mockResolvedValue({ id: 7, full_name: 'K', phone: '017', email: null, role: Role.USER, status: 'active' }),
       logout: jest.fn(), login: jest.fn(), signup: jest.fn(), refreshTokens: jest.fn(), forgotPassword: jest.fn(), resetPassword: jest.fn(),
+      // AUTH-1: the calling session's stored platform (web here)
+      sessionPlatform: jest.fn().mockResolvedValue('web'),
     };
     sessions = {
       getActiveSessions: jest.fn().mockResolvedValue([
