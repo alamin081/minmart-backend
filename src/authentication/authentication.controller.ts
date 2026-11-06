@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Post, HttpCode, HttpStatus, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiHeader } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import {
   CookieSettings,
@@ -9,6 +9,7 @@ import {
   issueAuthCookies,
   resolveRefreshTransport,
 } from './auth-cookies';
+import { ClientContext, deviceLabel, isMobilePlatform, resolveClientContext } from './client-platform';
 import { CookieCredential } from '../common/guards/csrf.guard';
 import { AllowWhilePasswordChangeRequired } from '../common/guards/must-change-password.guard';
 import { resolveClientIp } from '../common/http/client-ip';
@@ -56,6 +57,14 @@ const RESET_THROTTLE = { default: { limit: 5, ttl: 15 * MINUTE } };
 const SIGNUP_THROTTLE = { default: { limit: 5, ttl: 15 * MINUTE } };
 
 @ApiTags('Auth')
+// AUTH-1: documented for the mobile contract (docs/mobile/MOBILE_AUTH_CONTRACT.md)
+@ApiHeader({
+  name: 'X-Client-Platform',
+  required: false,
+  enum: ['web', 'android', 'ios'],
+  description: 'android|ios opens a mobile session at login/signup (body tokens, no cookies, 30 d idle / 90 d absolute). Missing or unknown = web. Refresh follows the stored session, not this header.',
+})
+@ApiHeader({ name: 'X-App-Version', required: false, description: 'Mobile app version, e.g. 0.1.0 (stored on the session; [0-9A-Za-z._+-], max 32).' })
 @Controller('auth')
 export class AuthenticationController {
   constructor(private readonly authService: AuthenticationService) {}
@@ -66,9 +75,10 @@ export class AuthenticationController {
   @ApiOperation({ summary: 'Register a new user account' })
   @ApiStandardErrors()
   async signup(@Body() dto: SignupDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const deviceInfo = this.parseUserAgent(req.headers['user-agent']);
+    const client = resolveClientContext(req);
+    const deviceInfo = deviceLabel(client, req.headers['user-agent']);
     const ip = this.getClientIp(req);
-    return this.withSessionCookies(res, await this.authService.signup(dto, deviceInfo, ip));
+    return this.withSessionCookies(res, await this.authService.signup(dto, deviceInfo, ip, client), client);
   }
 
   @Public()
@@ -78,10 +88,11 @@ export class AuthenticationController {
   @ApiOperation({ summary: 'Login with phone and password' })
   @ApiStandardErrors()
   async login(@Body() dto: LoginDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const deviceInfo = this.parseUserAgent(req.headers['user-agent']);
+    const client = resolveClientContext(req);
+    const deviceInfo = deviceLabel(client, req.headers['user-agent']);
     const ip = this.getClientIp(req);
     try {
-      return this.withSessionCookies(res, await this.authService.login(dto, deviceInfo, ip));
+      return this.withSessionCookies(res, await this.authService.login(dto, deviceInfo, ip, client), client);
     } catch (err) {
       // B7: a parallel attempt from the same (phone, IP) — say when to retry.
       if (err instanceof LoginRateLimitedException) {
@@ -106,7 +117,20 @@ export class AuthenticationController {
       return this.authService.refreshTokens({ refresh_token: dto.refresh_token ?? '' });
     }
 
-    // CsrfGuard has already checked X-CSRF-Token when the cookie alone is the credential.
+    // AUTH-1: a body token whose session is STORED as android/ios takes the
+    // mobile path — body transport after the cutover, no cookies set or
+    // cleared, any mm_rt cookie ignored. The decision comes from the session
+    // row named by the (signature-checked) token, never from a header, so a
+    // web session cannot opt in by claiming to be an app.
+    if (typeof dto.refresh_token === 'string' && dto.refresh_token !== '') {
+      const platform = await this.authService.refreshTokenPlatform(dto.refresh_token);
+      if (platform && isMobilePlatform(platform)) {
+        return this.authService.refreshTokens({ refresh_token: dto.refresh_token }, { deviceType: platform });
+      }
+    }
+
+    // Web rules, unchanged. CsrfGuard has already checked X-CSRF-Token when
+    // the cookie alone is the credential.
     const transport = resolveRefreshTransport(req, dto.refresh_token, cookies);
     try {
       const result = await this.authService.refreshTokens({ refresh_token: transport.token });
@@ -128,11 +152,10 @@ export class AuthenticationController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Logout and invalidate session' })
   @ApiStandardErrors()
-  async logout(@CurrentUser() user: any, @Res({ passthrough: true }) res: Response) {
+  async logout(@CurrentUser() user: any, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const result = await this.authService.logout(user.sub, user.jti, user.sid, user.exp);
     // Only after the session is really revoked — a failed logout must not look successful.
-    const cookies = cookieSettings();
-    if (cookies.enabled) clearAuthCookies(res, cookies);
+    this.clearCookiesForWeb(req, res);
     return result;
   }
 
@@ -142,11 +165,10 @@ export class AuthenticationController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Sign out of every device (revokes all sessions)' })
   @ApiStandardErrors()
-  async logoutAll(@CurrentUser() user: JwtPayload, @Res({ passthrough: true }) res: Response) {
+  async logoutAll(@CurrentUser() user: JwtPayload, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const result = await this.authService.logoutAll(user.sub, user.jti, user.exp);
     // Only after the revocation succeeded, as for logout.
-    const cookies = cookieSettings();
-    if (cookies.enabled) clearAuthCookies(res, cookies);
+    this.clearCookiesForWeb(req, res);
     return result;
   }
 
@@ -163,16 +185,23 @@ export class AuthenticationController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
+    // AUTH-1: the new session keeps the platform of the calling session
+    // (read from its row); the header only supplies the app version.
+    const client: ClientContext = {
+      platform: await this.authService.sessionPlatform(user.sid),
+      appVersion: resolveClientContext(req).appVersion,
+    };
     const result = await this.authService.changePassword(
       user.sub,
       user.jti,
       user.exp,
       dto,
-      this.parseUserAgent(req.headers['user-agent']),
+      deviceLabel(client, req.headers['user-agent']),
       this.getClientIp(req),
+      client,
     );
     // The new session for this device: same transport rules as login.
-    return this.withSessionCookies(res, result);
+    return this.withSessionCookies(res, result, client);
   }
 
   @ApiBearerAuth('access-token')
@@ -211,7 +240,10 @@ export class AuthenticationController {
    * The body keeps refresh_token until the cutover so the current web
    * client (body transport, B6 not yet shipped) keeps working.
    */
-  private withSessionCookies<T extends { refresh_token: string }>(res: Response, result: T) {
+  private withSessionCookies<T extends { refresh_token: string }>(res: Response, result: T, client: ClientContext) {
+    // AUTH-1: a mobile session never gets cookies; its refresh token is in
+    // the body, before and after the cutover (06 §5).
+    if (isMobilePlatform(client.platform)) return result;
     const cookies = cookieSettings();
     if (!cookies.enabled) return result;
     issueAuthCookies(res, result.refresh_token, cookies);
@@ -228,15 +260,14 @@ export class AuthenticationController {
     return rest;
   }
 
-  /** Extract a readable device string from User-Agent */
-  private parseUserAgent(ua?: string): string {
-    if (!ua) return 'Unknown Device';
-    // Simple parser — extract browser + OS
-    const browser = ua.match(/(Chrome|Firefox|Safari|Edge|Opera|MSIE|Trident)[\/\s](\d+)/i);
-    const os = ua.match(/(Windows NT|Mac OS X|Linux|Android|iOS)[\s\/]?([0-9._]*)/i);
-    const browserName = browser ? `${browser[1]} ${browser[2]}` : 'Unknown Browser';
-    const osName = os ? `${os[1]} ${os[2]}`.trim() : 'Unknown OS';
-    return `${browserName} on ${osName}`;
+  /**
+   * Logout: expire mm_rt/mm_csrf for browsers. A mobile client (header)
+   * gets no Set-Cookie at all; clearing is housekeeping, not a security
+   * step — the session itself is already revoked.
+   */
+  private clearCookiesForWeb(req: Request, res: Response): void {
+    const cookies = cookieSettings();
+    if (cookies.enabled && !isMobilePlatform(resolveClientContext(req).platform)) clearAuthCookies(res, cookies);
   }
 
   /**

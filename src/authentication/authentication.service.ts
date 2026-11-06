@@ -18,9 +18,12 @@ import { SessionsService } from '../sessions/sessions.service';
 import { TokenBlacklistService } from '../sessions/token-blacklist.service';
 import {
   RotationOutcome,
+  SESSION_LIFETIMES,
   SessionDeviceType,
   SessionRevocationReason,
 } from '../sessions/session.constants';
+import { ClientContext, WEB_CLIENT, isMobilePlatform } from './client-platform';
+import { ErrorCode, coded } from '../common/errors/error-codes';
 import { SignupDto } from './dto/signup.dto';
 import { LoginDto } from './dto/login.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
@@ -75,7 +78,12 @@ export class AuthenticationService {
   /**
    * User signup — creates a new user account
    */
-  async signup(dto: SignupDto, deviceInfo?: string, ipAddress?: string) {
+  /**
+   * AUTH-1: `client` is the platform of the new session (X-Client-Platform).
+   * Signup always creates a USER, so the mobile customer-only rule
+   * (MOBILE_CUSTOMER_ONLY) can never refuse it.
+   */
+  async signup(dto: SignupDto, deviceInfo?: string, ipAddress?: string, client: ClientContext = WEB_CLIENT) {
     const hashedPassword = await this.hashingProvider.hashpassword(dto.password);
 
     const user = await this.usersService.create({
@@ -98,7 +106,7 @@ export class AuthenticationService {
     }
 
     // Generate tokens with session
-    const sessionTokens = await this.openSession(user.id, user.phone, user.role, deviceInfo, ipAddress);
+    const sessionTokens = await this.openSession(user.id, user.phone, user.role, deviceInfo, ipAddress, client);
     // B2: users.refresh_token is no longer written (the session row holds the hash).
 
     return {
@@ -117,7 +125,7 @@ export class AuthenticationService {
   /**
    * User login
    */
-  async login(dto: LoginDto, deviceInfo?: string, ipAddress?: string) {
+  async login(dto: LoginDto, deviceInfo?: string, ipAddress?: string, client: ClientContext = WEB_CLIENT) {
     // B7: progressive delay on failures; 429 for a parallel attempt from
     // the same (phone, IP). See LoginAttemptsService for the policy.
     const attempt = await this.loginAttempts.begin(dto.phone, ipAddress);
@@ -143,23 +151,32 @@ export class AuthenticationService {
             at: new Date(),
           });
         }
-        throw new UnauthorizedException('Invalid phone or password');
+        throw new UnauthorizedException(coded('Invalid phone or password', ErrorCode.INVALID_CREDENTIALS));
       }
 
       // B7: account status only after the password is proven, so a
       // stranger cannot learn that a number belongs to a suspended or
       // inactive account (before B7 this answered 403 to any password).
       if (user.status === AccountStatus.SUSPENDED) {
-        throw new ForbiddenException('Account has been suspended');
+        throw new ForbiddenException(coded('Account has been suspended', ErrorCode.ACCOUNT_SUSPENDED));
       }
 
       if (user.status === AccountStatus.INACTIVE) {
-        throw new ForbiddenException('Account is inactive');
+        throw new ForbiddenException(coded('Account is inactive', ErrorCode.ACCOUNT_INACTIVE));
       }
+
+      // AUTH-1 (owner decision): the mobile app is for customers only.
+      // Checked after the password, like the status checks, so the answer
+      // reveals nothing to someone who does not know it — and that person
+      // could sign in on the web anyway. Neither a success nor a failure
+      // for LoginAttemptsService: the failure counter is not reset (no
+      // succeed()) and not raised (a correct password is not a guess), so
+      // this path cannot be used to clear or to inflate it. No session.
+      this.assertMobileAllowed(user.id, user.role, client);
 
       await attempt.succeed();
 
-      const sessionTokens = await this.openSession(user.id, user.phone, user.role, deviceInfo, ipAddress);
+      const sessionTokens = await this.openSession(user.id, user.phone, user.role, deviceInfo, ipAddress, client);
       // B2: users.refresh_token is no longer written (the session row holds the hash).
 
       // B7b-2: new-device check runs after the response, never in its way.
@@ -224,7 +241,11 @@ export class AuthenticationService {
    */
   // B3: the token may come from the body or the mm_rt cookie; the
   // controller resolves which and always passes a concrete string.
-  async refreshTokens(dto: { refresh_token: string }) {
+  //
+  // AUTH-1: `opts.deviceType` is the session's stored platform when the
+  // caller already looked it up; otherwise it is read here. It sets the
+  // new refresh token's lifetime — never a request header.
+  async refreshTokens(dto: { refresh_token: string }, opts?: { deviceType?: SessionDeviceType }) {
     try {
       const payload = await this.jwtService.verifyAsync<JwtPayload>(dto.refresh_token, {
         secret: this.configService.get<string>('JWT_REFRESH_SECRET'),
@@ -233,7 +254,7 @@ export class AuthenticationService {
       // B2: right token type; legacy formats only until the sunset.
       const verdict = checkRefreshToken(payload, this.legacySunsetPassed());
       if (!verdict.ok) {
-        throw new UnauthorizedException(verdict.reason);
+        throw new UnauthorizedException(coded(verdict.reason, ErrorCode.TOKEN_INVALID));
       }
 
       // By id, not phone: since B2 the refresh token carries no phone.
@@ -257,14 +278,20 @@ export class AuthenticationService {
       // one, whatever put it there.
       if (user.status !== AccountStatus.ACTIVE) {
         await this.revokeSessionsForInactiveAccount(user.id, user.status);
-        throw new UnauthorizedException('ACCOUNT_INACTIVE');
+        throw new UnauthorizedException(
+          coded(
+            'ACCOUNT_INACTIVE',
+            user.status === AccountStatus.SUSPENDED ? ErrorCode.ACCOUNT_SUSPENDED : ErrorCode.ACCOUNT_INACTIVE,
+          ),
+        );
       }
 
       // ── Session-aware path (new tokens with sid) ──
       if (payload.sid) {
+        const deviceType = opts?.deviceType ?? (await this.sessionPlatform(payload.sid));
         // Minted before the compare-and-set, which needs the new hash.
         // If this request loses, they are discarded and never returned.
-        const tokens = await this.generateTokens(user.id, user.phone, user.role, payload.sid);
+        const tokens = await this.generateTokens(user.id, user.phone, user.role, payload.sid, deviceType);
         const outcome = await this.sessionsService.rotateSession(
           payload.sid,
           dto.refresh_token,
@@ -286,11 +313,17 @@ export class AuthenticationService {
 
           case RotationOutcome.REUSE_DETECTED:
             // The family is already revoked by SessionsService. The
-            // response is deliberately identical to any other refusal.
-            throw new UnauthorizedException('Invalid or revoked session');
+            // response is deliberately identical to any other refusal of
+            // a revoked session — same message, same code (AUTH-1): a
+            // distinct code would tell whoever holds a copied token that
+            // the copy was detected, and would let an old token be probed
+            // for "was this ever rotated?".
+            throw new UnauthorizedException(coded('Invalid or revoked session', ErrorCode.SESSION_REVOKED));
 
           default:
-            throw new UnauthorizedException('Invalid or revoked session');
+            throw new UnauthorizedException(
+              coded('Invalid or revoked session', await this.refusedSessionCode(payload.sid)),
+            );
         }
       }
 
@@ -298,7 +331,70 @@ export class AuthenticationService {
       return await this.migrateLegacyRefresh(payload, dto.refresh_token);
     } catch (err) {
       if (err instanceof UnauthorizedException) throw err;
-      throw new UnauthorizedException('Invalid or expired refresh token');
+      // AUTH-1: an expired refresh token means the session is over (log in
+      // again); anything else is a token we did not issue or cannot read.
+      const expired = (err as Error | undefined)?.name === 'TokenExpiredError';
+      throw new UnauthorizedException(
+        coded('Invalid or expired refresh token', expired ? ErrorCode.SESSION_EXPIRED : ErrorCode.TOKEN_INVALID),
+      );
+    }
+  }
+
+  /**
+   * AUTH-1: the stored platform of a session; `web` when unknown or when
+   * the lookup fails (web is the strictest transport rule, so failing to
+   * it never opens anything).
+   */
+  async sessionPlatform(sessionId: string | undefined): Promise<SessionDeviceType> {
+    if (!sessionId) return SessionDeviceType.WEB;
+    try {
+      return (await this.sessionsService.getDeviceType(sessionId)) ?? SessionDeviceType.WEB;
+    } catch {
+      return SessionDeviceType.WEB;
+    }
+  }
+
+  /**
+   * AUTH-1: the stored platform of the session a refresh token names, read
+   * BEFORE the transport is chosen. The signature is verified (an attacker
+   * cannot name another session), expiry is not: an expired mobile token
+   * must still take the mobile path, to be refused there with
+   * SESSION_EXPIRED rather than with a web transport error. Null when the
+   * token is not ours or names no session.
+   */
+  async refreshTokenPlatform(refreshToken: string): Promise<SessionDeviceType | null> {
+    try {
+      const payload = await this.jwtService.verifyAsync<JwtPayload>(refreshToken, {
+        secret: this.configService.get<string>('JWT_REFRESH_SECRET'),
+        ignoreExpiration: true,
+      });
+      if (payload.typ !== undefined && payload.typ !== TOKEN_TYPE_REFRESH) return null;
+      if (!payload.sid) return null;
+      return await this.sessionsService.getDeviceType(payload.sid);
+    } catch {
+      return null;
+    }
+  }
+
+  /** SESSION_EXPIRED when the session merely ran out; SESSION_REVOKED otherwise. */
+  private async refusedSessionCode(sessionId: string | undefined): Promise<ErrorCode> {
+    if (!sessionId) return ErrorCode.SESSION_REVOKED;
+    try {
+      return (await this.sessionsService.getSessionState(sessionId)) === 'expired'
+        ? ErrorCode.SESSION_EXPIRED
+        : ErrorCode.SESSION_REVOKED;
+    } catch {
+      return ErrorCode.SESSION_REVOKED;
+    }
+  }
+
+  /** AUTH-1 (owner decision): mobile sessions are for customers (Role.USER) only. */
+  private assertMobileAllowed(userId: number, role: Role, client: ClientContext): void {
+    if (isMobilePlatform(client.platform) && role !== Role.USER) {
+      this.logger.warn(`Mobile sign-in refused for non-customer account ${userId}`);
+      throw new ForbiddenException(
+        coded('Staff accounts cannot sign in to the customer app', ErrorCode.MOBILE_CUSTOMER_ONLY),
+      );
     }
   }
 
@@ -414,15 +510,20 @@ export class AuthenticationService {
     dto: ChangePasswordDto,
     deviceInfo?: string,
     ipAddress?: string,
+    // AUTH-1: the platform of the CALLING session (the controller reads it
+    // from the session row, not from a header), so a password change keeps
+    // a web session web and a mobile session mobile.
+    client: ClientContext = WEB_CLIENT,
   ) {
     const account = await this.usersService.findById(userId);
     const user = await this.usersService.findByPhone(account.phone);
     if (!user || user.id !== userId) {
-      throw new UnauthorizedException('Invalid session');
+      throw new UnauthorizedException(coded('Invalid session', ErrorCode.TOKEN_INVALID));
     }
     if (user.status !== AccountStatus.ACTIVE) {
-      throw new ForbiddenException('Account is not active');
+      throw new ForbiddenException(coded('Account is not active', this.inactiveCode(user.status)));
     }
+    this.assertMobileAllowed(user.id, user.role, client);
     if (!(await this.hashingProvider.comparePassword(dto.current_password, user.password))) {
       throw new BadRequestException('Current password is incorrect');
     }
@@ -444,8 +545,12 @@ export class AuthenticationService {
     await this.usersService.updateRefreshToken(userId, null);
     this.logger.log(`Password changed for user ${userId}; all sessions revoked, current device re-issued`);
 
-    const tokens = await this.openSession(user.id, user.phone, user.role, deviceInfo, ipAddress);
+    const tokens = await this.openSession(user.id, user.phone, user.role, deviceInfo, ipAddress, client);
     return { message: 'Password changed successfully', ...tokens };
+  }
+
+  private inactiveCode(status: AccountStatus): ErrorCode {
+    return status === AccountStatus.SUSPENDED ? ErrorCode.ACCOUNT_SUSPENDED : ErrorCode.ACCOUNT_INACTIVE;
   }
 
   /**
@@ -456,10 +561,10 @@ export class AuthenticationService {
   async me(userId: number) {
     const user = await this.usersService.findById(userId).catch(() => null);
     if (!user) {
-      throw new UnauthorizedException('Invalid session');
+      throw new UnauthorizedException(coded('Invalid session', ErrorCode.TOKEN_INVALID));
     }
     if (user.status !== AccountStatus.ACTIVE) {
-      throw new UnauthorizedException('Account is not active');
+      throw new UnauthorizedException(coded('Account is not active', this.inactiveCode(user.status)));
     }
     const { id, full_name, phone, email, role, status } = user;
     return { id, full_name, phone, email, role, status };
@@ -551,7 +656,18 @@ export class AuthenticationService {
    * refresh token carries no phone and no role; `typ` stops one kind
    * being presented as the other.
    */
-  private async generateTokens(userId: number, phone: string, role: Role, sessionId: string) {
+  //
+  // AUTH-1: a mobile refresh token lives as long as its session's idle
+  // window (30 days), so an app opened once a fortnight stays signed in.
+  // The session row (idle + absolute expiry, revocation) remains the
+  // authority; the JWT exp is only an outer bound. Web is unchanged.
+  private async generateTokens(
+    userId: number,
+    phone: string,
+    role: Role,
+    sessionId: string,
+    deviceType: SessionDeviceType = SessionDeviceType.WEB,
+  ) {
     const access = {
       sub: userId,
       phone,
@@ -576,7 +692,9 @@ export class AuthenticationService {
       }),
       this.jwtService.signAsync(refresh, {
         secret: this.configService.get<string>('JWT_REFRESH_SECRET'),
-        expiresIn: this.configService.get<string>('JWT_REFRESH_EXPIRY') || '7d',
+        expiresIn: isMobilePlatform(deviceType)
+          ? `${SESSION_LIFETIMES[deviceType].idleDays}d`
+          : this.configService.get<string>('JWT_REFRESH_EXPIRY') || '7d',
       }),
     ]);
 
@@ -599,11 +717,11 @@ export class AuthenticationService {
     // still match the token's subject.
     const user = payload.phone ? await this.usersService.findByPhone(payload.phone) : null;
     if (!user || user.id !== payload.sub || !user.refresh_token) {
-      throw new UnauthorizedException('Invalid refresh token');
+      throw new UnauthorizedException(coded('Invalid refresh token', ErrorCode.TOKEN_INVALID));
     }
     const matches = await this.hashingProvider.comparePassword(presented, user.refresh_token);
     if (!matches) {
-      throw new UnauthorizedException('Invalid refresh token');
+      throw new UnauthorizedException(coded('Invalid refresh token', ErrorCode.TOKEN_INVALID));
     }
 
     this.logger.warn(`legacy_refresh_used user=${user.id} — migrated to a session`);
@@ -624,9 +742,10 @@ export class AuthenticationService {
    * `sid`, so the row stores the hash of the very token the client
    * receives. (Before B1 a throwaway token without `sid` was hashed and a
    * second token returned; that only validated because bcrypt ignores
-   * everything past 72 bytes.) Every web login is device_type 'web' —
-   * there is no mobile client, and the platform is never taken from the
-   * request body.
+   * everything past 72 bytes.) AUTH-1: device_type comes from the
+   * X-Client-Platform header at login/signup (web when absent or unknown)
+   * and is never taken from the request body. Once stored it decides
+   * transport and lifetimes for the life of the session.
    */
   private async openSession(
     userId: number,
@@ -634,16 +753,18 @@ export class AuthenticationService {
     role: Role,
     deviceInfo?: string,
     ipAddress?: string,
+    client: ClientContext = WEB_CLIENT,
   ) {
     const sessionId = crypto.randomUUID();
-    const tokens = await this.generateTokens(userId, phone, role, sessionId);
+    const tokens = await this.generateTokens(userId, phone, role, sessionId, client.platform);
     await this.sessionsService.createSession({
       sessionId,
       userId,
       refreshToken: tokens.refresh_token,
       deviceInfo: deviceInfo ?? null,
       ipAddress: ipAddress ?? null,
-      deviceType: SessionDeviceType.WEB,
+      deviceType: client.platform,
+      appVersion: isMobilePlatform(client.platform) ? client.appVersion : null,
     });
     return tokens;
   }

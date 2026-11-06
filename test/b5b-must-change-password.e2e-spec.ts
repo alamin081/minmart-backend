@@ -65,6 +65,8 @@ describe('B5b — must_change_password (e2e)', () => {
         return { message: 'Password changed successfully', access_token: 'a3', refresh_token: 'r3' };
       }),
       logout: jest.fn().mockResolvedValue({ message: 'Logged out successfully' }),
+      // AUTH-1: the calling session's stored platform (web here)
+      sessionPlatform: jest.fn().mockResolvedValue('web'),
       logoutAll: jest.fn().mockResolvedValue({ message: 'Logged out of all devices', revoked: 2 }),
       me: jest.fn().mockResolvedValue({ id: 7, full_name: 'K', phone: '017', email: null, role: Role.USER, status: 'active' }),
       login: jest.fn().mockResolvedValue({ access_token: 'a', refresh_token: 'r' }),

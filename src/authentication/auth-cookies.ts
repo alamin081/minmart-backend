@@ -27,6 +27,7 @@
 import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { CookieOptions, Request, Response } from 'express';
 import { randomBytes, timingSafeEqual } from 'crypto';
+import { ErrorCode, coded } from '../common/errors/error-codes';
 
 export const REFRESH_COOKIE = 'mm_rt';
 export const CSRF_COOKIE = 'mm_csrf';
@@ -133,12 +134,12 @@ export function resolveRefreshTransport(req: Request, bodyToken: unknown, s: Coo
   const body = nonEmpty(bodyToken) ? bodyToken : undefined;
 
   if (cookie && body && !safeEqual(cookie, body)) {
-    throw new BadRequestException(AMBIGUOUS_TOKEN_TRANSPORT);
+    throw new BadRequestException(coded(AMBIGUOUS_TOKEN_TRANSPORT, ErrorCode.AMBIGUOUS_TOKEN_TRANSPORT));
   }
   if (body) {
-    if (s.cutoverPassed) throw new UnauthorizedException(BODY_TRANSPORT_RETIRED);
+    if (s.cutoverPassed) throw new UnauthorizedException(coded(BODY_TRANSPORT_RETIRED, ErrorCode.BODY_TRANSPORT_RETIRED));
     return { kind: 'body', token: body };
   }
   if (cookie) return { kind: 'cookie', token: cookie };
-  throw new UnauthorizedException(NO_REFRESH_TOKEN);
+  throw new UnauthorizedException(coded(NO_REFRESH_TOKEN, ErrorCode.NO_REFRESH_TOKEN));
 }

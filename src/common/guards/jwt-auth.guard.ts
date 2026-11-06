@@ -13,6 +13,7 @@ import { TokenBlacklistService } from '../../sessions/token-blacklist.service';
 import { SessionsService } from '../../sessions/sessions.service';
 import { JwtPayload } from '../interfaces/jwt-payload.interface';
 import { checkAccessToken, legacySunsetPassed } from '../../authentication/token-policy';
+import { ErrorCode, coded } from '../errors/error-codes';
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -51,7 +52,7 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     if (!token) {
-      throw new UnauthorizedException('Authentication token is required');
+      throw new UnauthorizedException(coded('Authentication token is required', ErrorCode.TOKEN_MISSING));
     }
 
     (request as any).user = await this.authenticate(token);
@@ -71,14 +72,14 @@ export class JwtAuthGuard implements CanActivate {
         legacySunsetPassed(this.configService.get<string>('LEGACY_TOKEN_SUNSET_AT')),
       );
       if (!verdict.ok) {
-        throw new UnauthorizedException(verdict.reason);
+        throw new UnauthorizedException(coded(verdict.reason, ErrorCode.TOKEN_INVALID));
       }
 
       // ── Instant revocation check (blacklisted JTI) ──
       if (payload.jti) {
         const isBlacklisted = await this.tokenBlacklistService.isBlacklisted(payload.jti);
         if (isBlacklisted) {
-          throw new UnauthorizedException('Token has been revoked');
+          throw new UnauthorizedException(coded('Token has been revoked', ErrorCode.SESSION_REVOKED));
         }
       }
 
@@ -97,14 +98,30 @@ export class JwtAuthGuard implements CanActivate {
       if (payload.sid) {
         const isActive = await this.sessionsService.isSessionActive(payload.sid);
         if (!isActive) {
-          throw new UnauthorizedException('Session has been revoked');
+          // AUTH-1: the extra lookup runs only on this failure path.
+          throw new UnauthorizedException(coded('Session has been revoked', await this.inactiveSessionCode(payload.sid)));
         }
       }
 
       return payload;
     } catch (err) {
       if (err instanceof UnauthorizedException) throw err;
-      throw new UnauthorizedException('Invalid or expired token');
+      // AUTH-1: TOKEN_EXPIRED tells a client to refresh; TOKEN_INVALID does not.
+      const expired = (err as Error | undefined)?.name === 'TokenExpiredError';
+      throw new UnauthorizedException(
+        coded('Invalid or expired token', expired ? ErrorCode.TOKEN_EXPIRED : ErrorCode.TOKEN_INVALID),
+      );
+    }
+  }
+
+  /** SESSION_EXPIRED when the session merely ran out; SESSION_REVOKED otherwise (and on any doubt). */
+  private async inactiveSessionCode(sessionId: string): Promise<ErrorCode> {
+    try {
+      return (await this.sessionsService.getSessionState(sessionId)) === 'expired'
+        ? ErrorCode.SESSION_EXPIRED
+        : ErrorCode.SESSION_REVOKED;
+    } catch {
+      return ErrorCode.SESSION_REVOKED;
     }
   }
 

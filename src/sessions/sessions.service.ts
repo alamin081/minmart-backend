@@ -76,9 +76,14 @@ export interface CreateSessionParams {
   refreshToken: string;
   deviceInfo: string | null;
   ipAddress: string | null;
-  /** Server-derived. */
+  /** Server-derived (AUTH-1: from X-Client-Platform at login/signup). */
   deviceType: SessionDeviceType;
+  /** AUTH-1: validated X-App-Version of a mobile client, else null. */
+  appVersion?: string | null;
 }
+
+/** AUTH-1: why a session can no longer be used (for the error code). */
+export type SessionState = 'live' | 'expired' | 'revoked' | 'missing';
 
 @Injectable()
 export class SessionsService {
@@ -104,6 +109,7 @@ export class SessionsService {
    */
   async createSession(params: CreateSessionParams): Promise<void> {
     const { sessionId, userId, refreshToken, deviceInfo, ipAddress, deviceType } = params;
+    const appVersion = params.appVersion ?? null;
     const lifetime = SESSION_LIFETIMES[deviceType];
 
     // ── Enforce MAX_SESSIONS_PER_USER ──
@@ -129,11 +135,11 @@ export class SessionsService {
     await this.sessionRepo.query(
       `INSERT INTO "user_sessions" (
          "id", "user_id", "refresh_token_hash", "token_hash_alg", "token_family_id",
-         "device_info", "ip_address", "device_type",
+         "device_info", "ip_address", "device_type", "app_version",
          "expires_at", "absolute_expires_at", "last_active_at", "is_active"
        ) VALUES (
          $1, $2, $3, 'sha256', $1,
-         $4, $5, $6,
+         $4, $5, $6, $9,
          localtimestamp + make_interval(days => $7),
          now() + make_interval(days => $8),
          localtimestamp,
@@ -148,6 +154,7 @@ export class SessionsService {
         deviceType,
         lifetime.idleDays,
         lifetime.absoluteDays,
+        appVersion,
       ],
     );
 
@@ -333,6 +340,38 @@ export class SessionsService {
    * session still counted as live. A NULL expiry compares as unknown
    * and is therefore treated as expired. Still a primary-key lookup.
    */
+  /**
+   * AUTH-1: the stored platform of a session, or null if there is no such
+   * row. Refresh decides transport and token lifetime from this — never
+   * from a request header.
+   */
+  async getDeviceType(sessionId: string): Promise<SessionDeviceType | null> {
+    if (!isUuid(sessionId)) return null;
+    const rows: Array<{ device_type: SessionDeviceType }> = await this.sessionRepo.query(
+      `SELECT "device_type" FROM "user_sessions" WHERE "id" = $1`,
+      [sessionId],
+    );
+    return rows[0]?.device_type ?? null;
+  }
+
+  /**
+   * AUTH-1: live, or why not — only to choose an error code after a
+   * refusal (SESSION_REVOKED vs SESSION_EXPIRED). Revocation wins over
+   * expiry. Read-only primary-key lookup.
+   */
+  async getSessionState(sessionId: string): Promise<SessionState> {
+    if (!isUuid(sessionId)) return 'missing';
+    const rows: Array<{ revoked: boolean; live: boolean }> = await this.sessionRepo.query(
+      `SELECT ("revoked_at" IS NOT NULL OR "is_active" = false) AS "revoked", (${LIVE_SQL}) AS "live"
+         FROM "user_sessions" WHERE "id" = $1`,
+      [sessionId],
+    );
+    const row = rows[0];
+    if (!row) return 'missing';
+    if (row.revoked) return 'revoked';
+    return row.live ? 'live' : 'expired';
+  }
+
   async isSessionActive(sessionId: string): Promise<boolean> {
     if (!isUuid(sessionId)) return false;
     const rows: unknown[] = await this.sessionRepo.query(

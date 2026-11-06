@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { currentRequestId } from '../request-context/request-context';
+import { ErrorCode } from '../errors/error-codes';
 
 /**
  * Shape of the object an HttpException carries when it is not a bare
@@ -93,6 +94,12 @@ export class GlobalExceptionFilter implements ExceptionFilter {
           message = respMessage;
         }
       }
+
+      // AUTH-1 (E14): generic codes when the thrower set none. Every 429
+      // (global throttler, login and refresh limits) is RATE_LIMITED; the
+      // wait is in the Retry-After header set by whoever refused it.
+      if (!code && status === HttpStatus.TOO_MANY_REQUESTS) code = ErrorCode.RATE_LIMITED;
+      if (!code && message === 'Validation failed' && Array.isArray(errors)) code = ErrorCode.VALIDATION_FAILED;
     } else if (exception instanceof Error) {
       // Unhandled. Log everything, disclose nothing.
       this.logger.error(
