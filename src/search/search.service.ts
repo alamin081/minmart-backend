@@ -200,9 +200,10 @@ export class SearchService implements OnModuleInit {
       );
     }
 
+    // T0 (ACR-006): stock lives in warehouse_stock; the legacy `inventory` table is empty
     if (inStock) {
       qb.andWhere(
-        'EXISTS (SELECT 1 FROM inventory inv WHERE inv.product_id = p.id AND inv.stock - inv.reserved_stock > 0)',
+        'EXISTS (SELECT 1 FROM warehouse_stock ws WHERE ws.product_id = p.id AND ws.stock - ws.reserved_stock > 0)',
       );
     }
 
@@ -442,6 +443,12 @@ export class SearchService implements OnModuleInit {
       qb.andWhere(
         'EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = p.id AND pv.price <= :maxPrice)',
         { maxPrice: params.maxPrice },
+      );
+    }
+    // T0 (ACR-006): the parameter was accepted but never applied
+    if (params.inStock) {
+      qb.andWhere(
+        'EXISTS (SELECT 1 FROM warehouse_stock ws WHERE ws.product_id = p.id AND ws.stock - ws.reserved_stock > 0)',
       );
     }
 

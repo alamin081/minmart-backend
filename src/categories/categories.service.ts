@@ -284,7 +284,9 @@ export class CategoriesService {
       .leftJoinAndSelect('product.images', 'images')
       .leftJoinAndSelect('product.inventory', 'inventory')
       .leftJoinAndSelect('product.variants', 'variants')
-      .where('category.id = :categoryId', { categoryId });
+      .where('category.id = :categoryId', { categoryId })
+      // T0 (audit E6): public route — inactive products are not listed
+      .andWhere('product.status = :status', { status: 'ACTIVE' });
 
     if (search) {
       query.andWhere('product.name ILIKE :search', { search: `%${search}%` });
