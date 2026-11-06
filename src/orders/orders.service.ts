@@ -23,7 +23,8 @@ import { OrderQueryDto, PAYMENT_STATUS_NONE } from './dto/order-query.dto';
 import { PaginatedResult } from '../common/interfaces/paginated-result.interface';
 import { VariantAttributeSnapshot } from './interfaces/order-item-snapshot.interface';
 import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
-import { canAccessOwnedResource } from '../common/helpers/ownership.helper';
+import { canAccessOwnedResource, isStaffRole } from '../common/helpers/ownership.helper';
+import { toCustomerOrder } from './order-views';
 import { resolveSortColumn, ORDER_SORT_COLUMNS } from '../common/helpers/sort.helper';
 import {
   dhakaDateStartUtc,
@@ -523,6 +524,9 @@ export class OrdersService {
    * The owner and staff get the order. Everyone else gets a 404 rather
    * than a 403: order ids are sequential, so a 403 would confirm that a
    * given order exists and let an attacker count the shop's orders.
+   *
+   * Staff get the full order; the owner gets toCustomerOrder() (T0, E9):
+   * no staff identity in the status history, no raw gateway data.
    */
   async findOneForRequester(id: number, requester: JwtPayload): Promise<Order> {
     const order = await this.findOne(id);
@@ -540,7 +544,7 @@ export class OrdersService {
       throw new NotFoundException('Order not found');
     }
 
-    return order;
+    return isStaffRole(requester?.role) ? order : toCustomerOrder(order);
   }
 
   /**

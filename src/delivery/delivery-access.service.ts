@@ -85,7 +85,8 @@ export function canWriteLocation(user: DeliveryRequester, ctx: DeliveryAccessCon
   return isAssignedAgent(user, ctx) && isLiveDelivery(ctx);
 }
 
-function isAssignedAgent(user: DeliveryRequester, ctx: DeliveryAccessContext): boolean {
+/** The caller is the rider assigned to this delivery. */
+export function isAssignedAgent(user: DeliveryRequester, ctx: DeliveryAccessContext): boolean {
   return (
     user.role === Role.DELIVERY_AGENT &&
     typeof user.sub === 'number' &&
