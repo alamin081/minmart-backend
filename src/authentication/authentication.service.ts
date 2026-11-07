@@ -29,6 +29,7 @@ import { LoginDto } from './dto/login.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { DeleteAccountDto } from './dto/delete-account.dto';
 import { AccountRecoveryService } from './account-recovery.service';
 import { LoginAttemptsService } from './login-attempts.service';
 import {
@@ -547,6 +548,47 @@ export class AuthenticationService {
 
     const tokens = await this.openSession(user.id, user.phone, user.role, deviceInfo, ipAddress, client);
     return { message: 'Password changed successfully', ...tokens };
+  }
+
+  /**
+   * AUTH-3 — a customer deletes their own account (App Store 5.1.1(v),
+   * Google Play account deletion). The same path for web and mobile.
+   *
+   * Order of checks: the password first, so nobody holding only a stolen
+   * access token learns the role or the order state. A wrong password is
+   * 400 (not 401), as in change-password, so no client treats it as an
+   * expired token and refreshes. Staff accounts are never deleted here.
+   * Orders still being fulfilled block the deletion (409): the rider needs
+   * the address and phone until delivery.
+   */
+  async deleteOwnAccount(
+    userId: number,
+    jti: string | undefined,
+    exp: number | undefined,
+    dto: DeleteAccountDto,
+    ipAddress?: string,
+  ) {
+    const account = await this.usersService.findById(userId);
+    const user = await this.usersService.findByPhone(account.phone);
+    if (!user || user.id !== userId) {
+      throw new UnauthorizedException(coded('Invalid session', ErrorCode.TOKEN_INVALID));
+    }
+    if (user.status !== AccountStatus.ACTIVE) {
+      throw new ForbiddenException(coded('Account is not active', this.inactiveCode(user.status)));
+    }
+    if (!(await this.hashingProvider.comparePassword(dto.password, user.password))) {
+      throw new BadRequestException(coded('Password is incorrect', ErrorCode.INVALID_CREDENTIALS));
+    }
+    if (user.role !== Role.USER) {
+      throw new ForbiddenException(
+        coded('Staff accounts cannot be deleted here', ErrorCode.STAFF_ACCOUNT_NOT_DELETABLE),
+      );
+    }
+    await this.usersService.assertNoActiveOrders(userId);
+
+    await this.usersService.anonymizeAccount(userId, { by: 'self', actorId: userId, ipAddress });
+    await this.blacklistAccessToken(jti, exp);
+    return { message: 'Account deleted' };
   }
 
   private inactiveCode(status: AccountStatus): ErrorCode {

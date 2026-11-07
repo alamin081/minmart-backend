@@ -13,6 +13,7 @@ import { DEFAULT_ACCESS_EXPIRY } from './token-policy';
 import { User } from '../users/entities/user.entity';
 import { AccountRecoveryService } from './account-recovery.service';
 import { AdminPasswordResetController } from './admin-password-reset.controller';
+import { AccountDeletionController } from './account-deletion.controller';
 import { RefreshSessionThrottleGuard } from './refresh-session-throttle.guard';
 import { LoginAttemptsService } from './login-attempts.service';
 
@@ -43,7 +44,7 @@ import { LoginAttemptsService } from './login-attempts.service';
       useClass: BcryptProvider,
     },
   ],
-  controllers: [AuthenticationController, AdminPasswordResetController],
+  controllers: [AuthenticationController, AdminPasswordResetController, AccountDeletionController],
   // AccountRecoveryService: MustChangePasswordGuard (global, app.module) needs it.
   exports: [AuthenticationService, AccountRecoveryService, JwtModule],
 })

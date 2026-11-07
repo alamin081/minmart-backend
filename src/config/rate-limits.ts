@@ -57,10 +57,14 @@ export const RATE_LIMITS = {
   resetIp: { env: 'RATE_RESET_IP_LIMIT', default: 30, ttlMs: 15 * MINUTE_MS },
   /** POST /auth/forgot-password per e-mail address (each one sends a mail). */
   forgotEmail: { env: 'RATE_FORGOT_EMAIL_LIMIT', default: 3, ttlMs: 60 * MINUTE_MS },
+  /** POST /auth/forgot-password per phone number (AUTH-3: phone-only accounts ask too). */
+  forgotPhone: { env: 'RATE_FORGOT_PHONE_LIMIT', default: 3, ttlMs: 60 * MINUTE_MS },
   /** POST /auth/reset-password per e-mail address (wrong tokens for one account). */
   resetEmail: { env: 'RATE_RESET_EMAIL_LIMIT', default: 5, ttlMs: 15 * MINUTE_MS },
   /** POST /auth/change-password per user. */
   changePassword: { env: 'RATE_CHANGE_PASSWORD_LIMIT', default: 5, ttlMs: 15 * MINUTE_MS },
+  /** DELETE /users/me per user (AUTH-3): password guesses on a stolen session. */
+  deleteAccount: { env: 'RATE_DELETE_ACCOUNT_LIMIT', default: 5, ttlMs: 60 * MINUTE_MS },
   /** POST /admin/users/:id/reset-password per acting admin. */
   adminReset: { env: 'RATE_ADMIN_RESET_LIMIT', default: 10, ttlMs: 15 * MINUTE_MS },
 } as const satisfies Record<string, LimitSpec>;
