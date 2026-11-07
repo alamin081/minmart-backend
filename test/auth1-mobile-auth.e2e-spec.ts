@@ -34,6 +34,7 @@ import * as request from 'supertest';
 import { AuthenticationController } from '../src/authentication/authentication.controller';
 import { AuthenticationService } from '../src/authentication/authentication.service';
 import { RefreshSessionThrottleGuard } from '../src/authentication/refresh-session-throttle.guard';
+import { AccountRateLimitGuard } from '../src/authentication/account-rate-limit.guard';
 import { AccountRecoveryService } from '../src/authentication/account-recovery.service';
 import { HashingProvider } from '../src/authentication/provider/hashing.provider';
 import { UsersService } from '../src/users/users.service';
@@ -234,6 +235,8 @@ describe('AUTH-1 — mobile auth (e2e)', () => {
       ],
     })
       .overrideGuard(RefreshSessionThrottleGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(AccountRateLimitGuard)
       .useValue({ canActivate: () => true })
       .compile();
 

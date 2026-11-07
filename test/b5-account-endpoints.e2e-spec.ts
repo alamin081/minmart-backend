@@ -18,6 +18,7 @@ import * as cookieParser from 'cookie-parser';
 import * as request from 'supertest';
 import { AuthenticationController } from '../src/authentication/authentication.controller';
 import { RefreshSessionThrottleGuard } from '../src/authentication/refresh-session-throttle.guard';
+import { AccountRateLimitGuard } from '../src/authentication/account-rate-limit.guard';
 import { AuthenticationService } from '../src/authentication/authentication.service';
 import { SessionsController } from '../src/sessions/sessions.controller';
 import { SessionsService } from '../src/sessions/sessions.service';
@@ -75,6 +76,8 @@ describe('B5 — account & session endpoints (e2e)', () => {
     })
       // B6: per-session refresh throttle has its own tests (refresh-session-throttle.guard.spec.ts)
       .overrideGuard(RefreshSessionThrottleGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(AccountRateLimitGuard)
       .useValue({ canActivate: () => true })
       .compile();
     app = moduleRef.createNestApplication();

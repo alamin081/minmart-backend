@@ -43,6 +43,7 @@ import * as request from 'supertest';
 
 import { AuthenticationController } from '../src/authentication/authentication.controller';
 import { RefreshSessionThrottleGuard } from '../src/authentication/refresh-session-throttle.guard';
+import { AccountRateLimitGuard } from '../src/authentication/account-rate-limit.guard';
 import { AuthenticationService } from '../src/authentication/authentication.service';
 import { AccountRecoveryService } from '../src/authentication/account-recovery.service';
 import { HashingProvider } from '../src/authentication/provider/hashing.provider';
@@ -136,6 +137,8 @@ describe('POST /auth/refresh — account status (GAP-05)', () => {
     })
       // B6: per-session refresh throttle has its own tests (refresh-session-throttle.guard.spec.ts)
       .overrideGuard(RefreshSessionThrottleGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(AccountRateLimitGuard)
       .useValue({ canActivate: () => true })
       .compile();
 
@@ -331,6 +334,16 @@ describe('credential endpoints are rate limited', () => {
   let app: INestApplication;
   let authService: Record<string, jest.Mock>;
 
+  // AUTH-2 raised the per-IP defaults (CGNAT, config/rate-limits.ts) and
+  // made them env-configurable. These tests prove the per-route override
+  // mechanism, so they pin the pre-AUTH-2 values through those env keys.
+  // The AUTH-2 defaults are tested in auth2-ip-and-limits.e2e-spec.ts.
+  const PINNED = { RATE_LOGIN_IP_LIMIT: '10', RATE_RESET_IP_LIMIT: '5', RATE_SIGNUP_IP_LIMIT: '5', RATE_REFRESH_IP_LIMIT: '30' };
+  beforeAll(() => Object.assign(process.env, PINNED));
+  afterAll(() => {
+    for (const key of Object.keys(PINNED)) delete process.env[key];
+  });
+
   beforeEach(async () => {
     authService = {
       signup: jest.fn().mockResolvedValue({ message: 'ok' }),
@@ -355,6 +368,8 @@ describe('credential endpoints are rate limited', () => {
     })
       // B6: per-session refresh throttle has its own tests (refresh-session-throttle.guard.spec.ts)
       .overrideGuard(RefreshSessionThrottleGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(AccountRateLimitGuard)
       .useValue({ canActivate: () => true })
       .compile();
 

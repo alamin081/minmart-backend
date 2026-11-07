@@ -181,7 +181,7 @@ describe('LoginAttemptsService (memory store)', () => {
     expect(keys).not.toContain(PHONE);
     expect(keys).not.toContain(PHONE.slice(1));
     expect(keys).not.toContain(ATTACKER_IP);
-    for (const k of memory.entries.keys()) expect(k).toMatch(/^login:(fail|gate):[0-9a-f]{64}$/);
+    for (const k of memory.entries.keys()) expect(k).toMatch(/^login:(fail|gate|ipfail):[0-9a-f]{64}$/);
     await a.release();
   });
 

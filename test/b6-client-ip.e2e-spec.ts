@@ -21,6 +21,7 @@ import { parseTrustedProxies, resolveClientIp, DEFAULT_TRUSTED_PROXIES } from '.
 import { AuthenticationController } from '../src/authentication/authentication.controller';
 import { AuthenticationService } from '../src/authentication/authentication.service';
 import { RefreshSessionThrottleGuard } from '../src/authentication/refresh-session-throttle.guard';
+import { AccountRateLimitGuard } from '../src/authentication/account-rate-limit.guard';
 import { validateEnvironment } from '../src/config/env.validation';
 
 @Controller()
@@ -37,6 +38,8 @@ async function appWith(trusted: string, extra: { controllers?: unknown[]; provid
     providers: (extra.providers as never[]) ?? [],
   })
     .overrideGuard(RefreshSessionThrottleGuard)
+    .useValue({ canActivate: () => true })
+    .overrideGuard(AccountRateLimitGuard)
     .useValue({ canActivate: () => true })
     .compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>();

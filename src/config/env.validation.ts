@@ -1,6 +1,7 @@
 import { MAX_CUTOVER_WINDOW_MS } from '../authentication/auth-cookies';
 import { parseFrontendOrigin } from './cors.config';
-import { parseTrustedProxies } from '../common/http/client-ip';
+import { parseClientIpSource, parseTrustedProxies } from '../common/http/client-ip';
+import { RATE_LIMIT_ENV_KEYS } from './rate-limits';
 import { parseSweepIntervalMs } from '../tracking/ws-sweep';
 
 /**
@@ -72,8 +73,11 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
 
   // B6: which proxies may set the client IP. Never '*'.
   parseTrustedProxies(config.TRUSTED_PROXIES);
+  // AUTH-2: which header a trusted proxy may name the client with.
+  parseClientIpSource(config.CLIENT_IP_SOURCE);
   // B6: per-session refresh throttle — positive integers when set.
-  for (const key of ['REFRESH_SESSION_LIMIT', 'REFRESH_SESSION_TTL_SECONDS']) {
+  // AUTH-2: every rate-limit override is a positive integer too.
+  for (const key of ['REFRESH_SESSION_LIMIT', 'REFRESH_SESSION_TTL_SECONDS', ...RATE_LIMIT_ENV_KEYS]) {
     const v = config[key];
     if (v !== undefined && v !== '' && !/^[1-9]\d*$/.test(String(v).trim())) {
       throw new Error(`Invalid ${key}: expected a positive integer.`);
