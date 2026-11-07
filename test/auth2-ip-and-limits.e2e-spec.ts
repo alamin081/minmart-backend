@@ -261,8 +261,8 @@ describe('S7: signed-in users sharing one IP are counted per user (THROTTLE_IP_L
 });
 
 // ═══════════════════════════════════════════════════════════════
-describe('per-account limits (RATE_SIGNUP_PHONE_LIMIT=3, RATE_FORGOT_EMAIL_LIMIT=2 pinned)', () => {
-  pinEnv({ RATE_SIGNUP_PHONE_LIMIT: '3', RATE_FORGOT_EMAIL_LIMIT: '2' });
+describe('per-account limits (RATE_SIGNUP_PHONE_LIMIT=3, RATE_FORGOT_EMAIL_LIMIT=2, RATE_FORGOT_PHONE_LIMIT=2 pinned)', () => {
+  pinEnv({ RATE_SIGNUP_PHONE_LIMIT: '3', RATE_FORGOT_EMAIL_LIMIT: '2', RATE_FORGOT_PHONE_LIMIT: '2' });
   let app: INestApplication;
   beforeAll(async () => (app = await appWith()));
   afterAll(() => app.close());
@@ -290,6 +290,19 @@ describe('per-account limits (RATE_SIGNUP_PHONE_LIMIT=3, RATE_FORGOT_EMAIL_LIMIT
     expect((await forgot('rahim@example.com')).status).toBe(200);
   });
 
+  it('AUTH-3: forgot-password by phone counts per phone (any spelling), apart from the e-mail counter', async () => {
+    const forgot = (body: object) => request(app.getHttpServer()).post('/auth/forgot-password').set('CF-Connecting-IP', '203.0.113.51').send(body);
+    expect((await forgot({ phone: '01712345680' })).status).toBe(200);
+    expect((await forgot({ phone: '+8801712345680' })).status).toBe(200);
+    const blocked = await forgot({ phone: '8801712345680' });
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.code).toBe('RATE_LIMITED');
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+    expect(JSON.stringify(blocked.body)).not.toContain('1712345680');
+    expect((await forgot({ phone: '01712345681' })).status).toBe(200);
+    expect((await forgot({ email: 'phone-test@example.com' })).status).toBe(200);
+  });
+
   it('defaults', () => {
     expect(RATE_LIMITS.signupIp).toMatchObject({ default: 50, ttlMs: 15 * 60_000 });
     expect(RATE_LIMITS.signupPhone).toMatchObject({ default: 5, ttlMs: 60 * 60_000 });
@@ -297,5 +310,7 @@ describe('per-account limits (RATE_SIGNUP_PHONE_LIMIT=3, RATE_FORGOT_EMAIL_LIMIT
     expect(RATE_LIMITS.resetIp).toMatchObject({ default: 30, ttlMs: 15 * 60_000 });
     expect(RATE_LIMITS.forgotEmail).toMatchObject({ default: 3, ttlMs: 60 * 60_000 });
     expect(RATE_LIMITS.resetEmail).toMatchObject({ default: 5, ttlMs: 15 * 60_000 });
+    expect(RATE_LIMITS.forgotPhone).toMatchObject({ default: 3, ttlMs: 60 * 60_000 });
+    expect(RATE_LIMITS.deleteAccount).toMatchObject({ default: 5, ttlMs: 60 * 60_000 });
   });
 });
