@@ -83,7 +83,7 @@ describe('AccountRecoveryService.adminResetPassword', () => {
     ]);
   });
 
-  it('stores only the hash; sets must_change_password; voids reset token and legacy refresh token', async () => {
+  it('stores only the hash; sets must_change_password; voids the reset token', async () => {
     const t = build();
     const res = await t.service.adminResetPassword(ADMIN, TARGET);
     const { set, where } = t.updates[0];
@@ -91,9 +91,11 @@ describe('AccountRecoveryService.adminResetPassword', () => {
     expect(set.password).toBe(`hash(${res.temporary_password.length})`);
     expect(set.password).not.toContain(res.temporary_password);
     expect(set.must_change_password).toBe(true);
-    for (const col of ['password_reset_token', 'password_reset_expires', 'refresh_token']) {
+    for (const col of ['password_reset_token', 'password_reset_expires']) {
       expect((set[col] as () => string)()).toBe('NULL');
     }
+    // B8 (AUTH-3): users.refresh_token is dropped; nothing may write it.
+    expect(set).not.toHaveProperty('refresh_token');
     expect(t.hashing.hashpassword).toHaveBeenCalledWith(res.temporary_password);
   });
 

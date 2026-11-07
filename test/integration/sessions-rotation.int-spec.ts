@@ -792,21 +792,21 @@ describe('AccountRecoveryService on PostgreSQL', () => {
   const audit = { log: jest.fn() };
 
   beforeAll(async () => {
-    for (const col of ['password varchar', 'role varchar', 'status varchar', 'refresh_token varchar', 'password_reset_token varchar', 'password_reset_expires timestamp',
+    for (const col of ['password varchar', 'role varchar', 'status varchar', 'password_reset_token varchar', 'password_reset_expires timestamp',
                        // present on the real table: soft-delete filter and @UpdateDateColumn
                        'deleted_at timestamp', 'updated_at timestamp NOT NULL DEFAULT now()']) {
       await ds.query(`ALTER TABLE "users" ADD COLUMN IF NOT EXISTS ${col}`);
     }
     await ds.query(`ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "must_change_password" boolean NOT NULL DEFAULT false`);
     await ds.query(`UPDATE "users" SET "password" = 'old-hash', "role" = 'user', "status" = 'active',
-                    "refresh_token" = 'legacy', "password_reset_token" = 'pending', "password_reset_expires" = now() + interval '1 hour'`);
+                    "password_reset_token" = 'pending', "password_reset_expires" = now() + interval '1 hour'`);
     recovery = new AccountRecoveryService(ds.getRepository(User), new BcryptProvider(), svc, audit as never);
   });
   beforeEach(() => ds.query(`TRUNCATE "user_sessions"`));
 
   const user = async (id: number) => (await ds.query(`SELECT * FROM "users" WHERE "id" = $1`, [id]))[0];
 
-  it('admin reset: bcrypt hash stored (never the plaintext), flag set, reset/legacy tokens voided, sessions revoked', async () => {
+  it('admin reset: bcrypt hash stored (never the plaintext), flag set, reset token voided, sessions revoked', async () => {
     const live = await newSession(2);
     const other = await newSession(3);
 
@@ -816,7 +816,7 @@ describe('AccountRecoveryService on PostgreSQL', () => {
     expect(row.password).not.toBe(res.temporary_password);
     expect(row.password).not.toContain(res.temporary_password);
     expect(await bcrypt.compare(res.temporary_password, row.password)).toBe(true);
-    expect(row).toMatchObject({ must_change_password: true, password_reset_token: null, password_reset_expires: null, refresh_token: null });
+    expect(row).toMatchObject({ must_change_password: true, password_reset_token: null, password_reset_expires: null });
     expect((await row2(live.sid)).revocation_reason).toBe(SessionRevocationReason.PASSWORD_RESET);
     expect(await svc.isSessionActive(other.sid)).toBe(true);
     expect(await recovery.mustChangePassword(2)).toBe(true);
@@ -830,7 +830,7 @@ describe('AccountRecoveryService on PostgreSQL', () => {
   });
 
   it('other users are untouched by a reset', async () => {
-    expect(await user(3)).toMatchObject({ must_change_password: false, password: 'old-hash', refresh_token: 'legacy' });
+    expect(await user(3)).toMatchObject({ must_change_password: false, password: 'old-hash', password_reset_token: 'pending' });
   });
 
   async function row2(sid: string) { return row(sid); }

@@ -56,10 +56,9 @@ export class User {
   @Column({ type: 'varchar', length: 500, nullable: true })
   avatar_url: string;
 
-  // Auth tokens
-  /** @deprecated Use user_sessions table instead. Kept for backward compatibility. */
-  @Column({ type: 'varchar', nullable: true, select: false })
-  refresh_token: string;
+  // Auth tokens. users.refresh_token was dropped in AUTH-3 (B8, migration
+  // 1725500000000-DropUsersRefreshToken): refresh tokens live only as
+  // hashes on user_sessions.
 
   @Column({ type: 'varchar', nullable: true, select: false })
   password_reset_token: string;

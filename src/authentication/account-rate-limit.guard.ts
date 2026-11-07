@@ -44,8 +44,12 @@ export interface AccountRateLimitOptions {
 
 export const ACCOUNT_RATE_LIMIT = 'auth2:account-rate-limit';
 
-/** Use together with `@UseGuards(AccountRateLimitGuard)`. */
-export const AccountRateLimit = (options: AccountRateLimitOptions) => SetMetadata(ACCOUNT_RATE_LIMIT, options);
+/**
+ * Use together with `@UseGuards(AccountRateLimitGuard)`. Several limits
+ * may be given (AUTH-3: forgot-password counts per e-mail and per phone);
+ * each one counts only when its field is in the body.
+ */
+export const AccountRateLimit = (...options: AccountRateLimitOptions[]) => SetMetadata(ACCOUNT_RATE_LIMIT, options);
 
 export function normalizeAccountValue(kind: AccountKind, raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
@@ -72,13 +76,16 @@ export class AccountRateLimitGuard implements CanActivate {
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const options = this.reflector.get<AccountRateLimitOptions | undefined>(ACCOUNT_RATE_LIMIT, context.getHandler());
-    if (!options) return true;
+    const all = this.reflector.get<AccountRateLimitOptions[] | undefined>(ACCOUNT_RATE_LIMIT, context.getHandler());
+    for (const options of all ?? []) await this.check(context, options);
+    return true;
+  }
 
+  private async check(context: ExecutionContext, options: AccountRateLimitOptions): Promise<void> {
     const http = context.switchToHttp();
     const req = http.getRequest<Request>();
     const value = normalizeAccountValue(options.kind, (req.body as Record<string, unknown> | undefined)?.[options.field]);
-    if (!value) return true;
+    if (!value) return;
 
     const limit = limitOf(options.spec);
     const ttlMs = options.spec.ttlMs;
@@ -90,6 +97,5 @@ export class AccountRateLimitGuard implements CanActivate {
       http.getResponse<Response>().setHeader('Retry-After', String(wait));
       throw new HttpException('ACCOUNT_RATE_LIMITED', HttpStatus.TOO_MANY_REQUESTS);
     }
-    return true;
   }
 }

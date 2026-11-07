@@ -208,11 +208,14 @@ export class AuthenticationController {
 
   @Public()
   @Throttle(RESET_THROTTLE)
-  @AccountRateLimit({ name: 'forgot-email', field: 'email', kind: 'email', spec: RATE_LIMITS.forgotEmail })
+  @AccountRateLimit(
+    { name: 'forgot-email', field: 'email', kind: 'email', spec: RATE_LIMITS.forgotEmail },
+    { name: 'forgot-phone', field: 'phone', kind: 'phone', spec: RATE_LIMITS.forgotPhone },
+  )
   @UseGuards(AccountRateLimitGuard)
   @Post('forgot-password')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Request a password reset email' })
+  @ApiOperation({ summary: 'Request a password reset email, by e-mail or by phone (the link goes to the account e-mail; same answer whether or not one exists)' })
   @ApiStandardErrors()
   async forgotPassword(@Body() dto: ForgotPasswordDto) {
     return this.authService.forgotPassword(dto);

@@ -29,6 +29,7 @@ import { LoginDto } from './dto/login.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { DeleteAccountDto } from './dto/delete-account.dto';
 import { AccountRecoveryService } from './account-recovery.service';
 import { LoginAttemptsService } from './login-attempts.service';
 import {
@@ -45,11 +46,22 @@ import {
   DEFAULT_ACCESS_EXPIRY,
   TOKEN_TYPE_ACCESS,
   TOKEN_TYPE_REFRESH,
+  TOKEN_FORMAT_RETIRED,
   TOKEN_VERSION,
   checkRefreshToken,
   legacySunsetPassed,
 } from './token-policy';
 import * as crypto from 'crypto';
+
+/**
+ * AUTH-3: the one answer to a forgot-password request by phone. Identical
+ * for an unknown number, an account without e-mail and one with e-mail.
+ * Phone-only customers are told to contact support (an admin reset, B5b);
+ * SMS recovery is AUTH-OTP.
+ */
+export const FORGOT_PASSWORD_PHONE_MESSAGE =
+  'If this phone number has an account with an e-mail address, a reset link has been sent to that e-mail. ' +
+  'Otherwise, please contact MinMart support to recover your account.';
 
 @Injectable()
 export class AuthenticationService {
@@ -327,8 +339,11 @@ export class AuthenticationService {
         }
       }
 
-      // ── Legacy path (old tokens without sid) — until the sunset ──
-      return await this.migrateLegacyRefresh(payload, dto.refresh_token);
+      // ── Legacy tokens without sid ──
+      // B8 (AUTH-3): users.refresh_token, the only thing they could be
+      // checked against, is gone, so they are refused whatever
+      // LEGACY_TOKEN_SUNSET_AT says (it passed on 2026-11-06 anyway).
+      throw new UnauthorizedException(coded(TOKEN_FORMAT_RETIRED, ErrorCode.TOKEN_INVALID));
     } catch (err) {
       if (err instanceof UnauthorizedException) throw err;
       // AUTH-1: an expired refresh token means the session is over (log in
@@ -460,8 +475,6 @@ export class AuthenticationService {
         }
       }
     }
-    // Backward compat: clear legacy refresh_token
-    await this.usersService.updateRefreshToken(userId, null);
     return { message: 'Logged out successfully' };
   }
 
@@ -483,7 +496,6 @@ export class AuthenticationService {
       this.logger.error(`Logout-all could not revoke sessions for user ${userId}`);
       throw new ServiceUnavailableException('Logout could not be completed. Please try again.');
     }
-    await this.usersService.updateRefreshToken(userId, null);
     return { message: 'Logged out of all devices', revoked };
   }
 
@@ -542,11 +554,51 @@ export class AuthenticationService {
     await this.accountRecovery.setOwnPassword(userId, hashed);
     await this.sessionsService.revokeAllUserSessions(userId, SessionRevocationReason.PASSWORD_CHANGED);
     await this.blacklistAccessToken(jti, exp);
-    await this.usersService.updateRefreshToken(userId, null);
     this.logger.log(`Password changed for user ${userId}; all sessions revoked, current device re-issued`);
 
     const tokens = await this.openSession(user.id, user.phone, user.role, deviceInfo, ipAddress, client);
     return { message: 'Password changed successfully', ...tokens };
+  }
+
+  /**
+   * AUTH-3 — a customer deletes their own account (App Store 5.1.1(v),
+   * Google Play account deletion). The same path for web and mobile.
+   *
+   * Order of checks: the password first, so nobody holding only a stolen
+   * access token learns the role or the order state. A wrong password is
+   * 400 (not 401), as in change-password, so no client treats it as an
+   * expired token and refreshes. Staff accounts are never deleted here.
+   * Orders still being fulfilled block the deletion (409): the rider needs
+   * the address and phone until delivery.
+   */
+  async deleteOwnAccount(
+    userId: number,
+    jti: string | undefined,
+    exp: number | undefined,
+    dto: DeleteAccountDto,
+    ipAddress?: string,
+  ) {
+    const account = await this.usersService.findById(userId);
+    const user = await this.usersService.findByPhone(account.phone);
+    if (!user || user.id !== userId) {
+      throw new UnauthorizedException(coded('Invalid session', ErrorCode.TOKEN_INVALID));
+    }
+    if (user.status !== AccountStatus.ACTIVE) {
+      throw new ForbiddenException(coded('Account is not active', this.inactiveCode(user.status)));
+    }
+    if (!(await this.hashingProvider.comparePassword(dto.password, user.password))) {
+      throw new BadRequestException(coded('Password is incorrect', ErrorCode.INVALID_CREDENTIALS));
+    }
+    if (user.role !== Role.USER) {
+      throw new ForbiddenException(
+        coded('Staff accounts cannot be deleted here', ErrorCode.STAFF_ACCOUNT_NOT_DELETABLE),
+      );
+    }
+    await this.usersService.assertNoActiveOrders(userId);
+
+    await this.usersService.anonymizeAccount(userId, { by: 'self', actorId: userId, ipAddress });
+    await this.blacklistAccessToken(jti, exp);
+    return { message: 'Account deleted' };
   }
 
   private inactiveCode(status: AccountStatus): ErrorCode {
@@ -586,28 +638,46 @@ export class AuthenticationService {
    * Forgot password — sends reset token via email
    */
   async forgotPassword(dto: ForgotPasswordDto) {
-    const user = await this.usersService.findByEmail(dto.email);
+    // AUTH-3: a phone-only request (no e-mail in the body). Same answer
+    // whether the number is unknown, has no e-mail, or has one: the link
+    // goes to the account's e-mail and the response never says which.
+    if (dto.email === undefined && dto.phone !== undefined) {
+      const user = await this.usersService.findByPhone(dto.phone);
+      if (user?.email && user.status === AccountStatus.ACTIVE) {
+        await this.sendResetLink(user.id, user.email, user.full_name);
+      } else {
+        // Same bcrypt cost as a real reset, so timing does not tell either.
+        await this.hashingProvider.hashpassword(crypto.randomBytes(32).toString('hex'));
+      }
+      return { message: FORGOT_PASSWORD_PHONE_MESSAGE };
+    }
+
+    const user = await this.usersService.findByEmail(dto.email as string);
 
     // Always return success to prevent email enumeration
     if (!user) {
       return { message: 'If the email exists, a reset link has been sent' };
     }
 
+    await this.sendResetLink(user.id, dto.email as string, user.full_name);
+    return { message: 'If the email exists, a reset link has been sent' };
+  }
+
+  /** Store a fresh reset token (30 min) and e-mail the web reset link. */
+  private async sendResetLink(userId: number, email: string, fullName: string): Promise<void> {
     const resetToken = crypto.randomBytes(32).toString('hex');
     const hashedToken = await this.hashingProvider.hashpassword(resetToken);
     const expires = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
 
-    await this.usersService.updatePasswordResetToken(user.id, hashedToken, expires);
+    await this.usersService.updatePasswordResetToken(userId, hashedToken, expires);
 
     // Send reset email
     try {
-      const resetUrl = `${this.configService.get('FRONTEND_URL')}/reset-password?token=${resetToken}&email=${dto.email}`;
-      await this.emailService.sendPasswordResetEmail(dto.email, user.full_name, resetUrl);
+      const resetUrl = `${this.configService.get('FRONTEND_URL')}/reset-password?token=${resetToken}&email=${email}`;
+      await this.emailService.sendPasswordResetEmail(email, fullName, resetUrl);
     } catch (e) {
       this.logger.warn(`Password reset email failed: ${e.message}`);
     }
-
-    return { message: 'If the email exists, a reset link has been sent' };
   }
 
   /**
@@ -640,8 +710,6 @@ export class AuthenticationService {
 
     // Security fix: revoke ALL sessions on password reset
     await this.sessionsService.revokeAllUserSessions(user.id, SessionRevocationReason.PASSWORD_RESET);
-    await this.usersService.updateRefreshToken(user.id, null);
-
     return { message: 'Password reset successfully' };
   }
 
@@ -699,35 +767,6 @@ export class AuthenticationService {
     ]);
 
     return { access_token, refresh_token };
-  }
-
-  /**
-   * A refresh token from before sessions existed (no sid) — accepted
-   * only until LEGACY_TOKEN_SUNSET_AT (checked by the caller).
-   *
-   * It is checked against users.refresh_token one last time; on success
-   * the user is moved onto a real session (a new sid and a B2 token
-   * pair), and users.refresh_token is cleared so the same legacy token
-   * cannot be replayed. Every use is logged so the sunset can be timed
-   * on evidence: `legacy_refresh_used`.
-   */
-  private async migrateLegacyRefresh(payload: JwtPayload, presented: string) {
-    // users.refresh_token is select:false; findByPhone is the reader that
-    // selects it. Legacy tokens always carried the phone, and the id must
-    // still match the token's subject.
-    const user = payload.phone ? await this.usersService.findByPhone(payload.phone) : null;
-    if (!user || user.id !== payload.sub || !user.refresh_token) {
-      throw new UnauthorizedException(coded('Invalid refresh token', ErrorCode.TOKEN_INVALID));
-    }
-    const matches = await this.hashingProvider.comparePassword(presented, user.refresh_token);
-    if (!matches) {
-      throw new UnauthorizedException(coded('Invalid refresh token', ErrorCode.TOKEN_INVALID));
-    }
-
-    this.logger.warn(`legacy_refresh_used user=${user.id} — migrated to a session`);
-    const tokens = await this.openSession(user.id, user.phone, user.role);
-    await this.usersService.updateRefreshToken(user.id, null);
-    return { message: 'Tokens refreshed successfully', rotated: true, ...tokens };
   }
 
   /** LEGACY_TOKEN_SUNSET_AT has passed: sid-less / typ-less tokens are refused. */

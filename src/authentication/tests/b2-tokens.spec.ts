@@ -180,44 +180,16 @@ describe('B2 refresh — session path', () => {
   });
 });
 
-describe('B2 refresh — legacy (no sid) migration', () => {
+describe('B2 refresh — legacy (no sid) tokens', () => {
   const legacy = { sub: USER_ID, phone: PHONE, role: Role.USER, jti: 'legacy-jti' };
 
-  it('before the sunset: validates once, opens a REAL session, clears users.refresh_token, logs it', async () => {
+  it('B8 (AUTH-3): even before the sunset a legacy token is refused — users.refresh_token is gone', async () => {
     const t = build({ verified: legacy });
 
-    const res = await refresh(t);
-
-    expect(t.hashing.comparePassword).toHaveBeenCalledWith('presented', 'bcrypt-of-legacy');
-    expect(t.sessionsService.createSession).toHaveBeenCalledTimes(1);
-    const { sessionId } = t.sessionsService.createSession.mock.calls[0][0];
-    expect('refresh_token' in res && claims(res.refresh_token)).toMatchObject({ sid: sessionId, typ: 'refresh' });
-    expect(t.usersService.updateRefreshToken).toHaveBeenCalledWith(USER_ID, null);
-    expect(JSON.stringify(t.warn.mock.calls)).toContain('legacy_refresh_used');
-  });
-
-  it('a wrong legacy token is refused and nothing is created', async () => {
-    const t = build({ verified: legacy });
-    t.hashing.comparePassword.mockResolvedValue(false);
-
-    await expect(refresh(t)).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(refresh(t)).rejects.toThrow(TOKEN_FORMAT_RETIRED);
+    expect(t.usersService.findByPhone).not.toHaveBeenCalled();
+    expect(t.hashing.comparePassword).not.toHaveBeenCalled();
     expect(t.sessionsService.createSession).not.toHaveBeenCalled();
-    expect(t.usersService.updateRefreshToken).not.toHaveBeenCalled();
-  });
-
-  it('a phone that now belongs to a different user id is refused', async () => {
-    const t = build({ verified: legacy });
-    t.usersService.findByPhone.mockResolvedValue(user({ id: 999 }));
-
-    await expect(refresh(t)).rejects.toBeInstanceOf(UnauthorizedException);
-    expect(t.sessionsService.createSession).not.toHaveBeenCalled();
-  });
-
-  it('a user whose users.refresh_token was already cleared cannot replay a legacy token', async () => {
-    const t = build({ verified: legacy });
-    t.usersService.findByPhone.mockResolvedValue(user({ refresh_token: null }));
-
-    await expect(refresh(t)).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('a suspended account is refused on the legacy path too, before any migration', async () => {

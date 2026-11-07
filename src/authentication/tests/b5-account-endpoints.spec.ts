@@ -86,7 +86,6 @@ describe('logoutAll (07 §3.2)', () => {
     expect(ttl).toBeGreaterThan(295);
     expect(ttl).toBeLessThanOrEqual(300);
     expect(res).toEqual({ message: 'Logged out of all devices', revoked: 3 });
-    expect(t.usersService.updateRefreshToken).toHaveBeenCalledWith(USER_ID, null);
   });
 
   it('never reports success when PostgreSQL could not revoke → 503', async () => {

@@ -406,7 +406,15 @@ describe('the User entity withholds credential columns by default', () => {
    * Dropping `select: false` from any of these would be the one change
    * that silently reopens the leak, and it fails here.
    */
-  it.each(SECRET_KEYS)('%s is select: false', (column) => {
+  // B8 (AUTH-3): users.refresh_token was dropped. It stays in SECRET_KEYS
+  // (no response may carry it), but the entity no longer declares it.
+  const COLUMNS = SECRET_KEYS.filter((k) => k !== 'refresh_token');
+
+  it('users.refresh_token is no longer a column (B8)', () => {
+    expect(getMetadataArgsStorage().columns.some((c) => c.target === User && c.propertyName === 'refresh_token')).toBe(false);
+  });
+
+  it.each(COLUMNS)('%s is select: false', (column) => {
     const meta = getMetadataArgsStorage().columns.find(
       (c) => c.target === User && c.propertyName === column,
     );
@@ -423,6 +431,6 @@ describe('the User entity withholds credential columns by default', () => {
       .map((c) => c.propertyName)
       .filter((name) => /password|token|secret/i.test(name));
 
-    expect(secretish.sort()).toEqual([...SECRET_KEYS].sort());
+    expect(secretish.sort()).toEqual([...COLUMNS].sort());
   });
 });

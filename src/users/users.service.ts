@@ -4,9 +4,11 @@ import {
   ConflictException,
   ForbiddenException,
   Logger,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
+import { randomBytes } from 'crypto';
 import { User } from './entities/user.entity';
 import { Order } from '../orders/entities/order.entity';
 import { UserAddress } from '../user-addresses/entities/user-address.entity';
@@ -24,6 +26,7 @@ import { PaginatedResult } from '../common/interfaces/paginated-result.interface
 import { AuditService } from '../audit/audit.service';
 import { SessionsService } from '../sessions/sessions.service';
 import { SessionRevocationReason } from '../sessions/session.constants';
+import { ErrorCode, coded } from '../common/errors/error-codes';
 
 /**
  * Raw shape of the customer-stats aggregate.
@@ -93,7 +96,7 @@ export class UsersService {
       select: [
         'id', 'full_name', 'email', 'phone', 'password',
         'role', 'status', 'address', 'gender', 'avatar_url',
-        'refresh_token', 'created_at',
+        'created_at',
       ],
     });
   }
@@ -106,7 +109,7 @@ export class UsersService {
       where: { email },
       select: [
         'id', 'full_name', 'email', 'phone', 'password',
-        'role', 'status', 'refresh_token',
+        'role', 'status',
         'password_reset_token', 'password_reset_expires',
       ],
     });
@@ -233,7 +236,6 @@ export class UsersService {
     // Security: revoke all sessions when suspending or deactivating
     if (dto.status === AccountStatus.SUSPENDED || dto.status === AccountStatus.INACTIVE) {
       await this.sessionsService.revokeAllUserSessions(userId, SessionRevocationReason.ACCOUNT_SUSPENDED);
-      await this.updateRefreshToken(userId, null);
     }
 
     return saved;
@@ -268,20 +270,12 @@ export class UsersService {
     // signing the user out of every device.
     if (previousRole !== dto.role) {
       await this.sessionsService.revokeAllUserSessions(userId, SessionRevocationReason.ROLE_CHANGED);
-      await this.updateRefreshToken(userId, null);
       this.logger.warn(
         `Role changed for user ${userId}: ${previousRole} -> ${dto.role}; all sessions revoked`,
       );
     }
 
     return saved;
-  }
-
-  /**
-   * Update refresh token (used by auth)
-   */
-  async updateRefreshToken(userId: number, hashedToken: string | null): Promise<void> {
-    await this.userRepo.update(userId, { refresh_token: hashedToken as any });
   }
 
   /**
@@ -401,42 +395,154 @@ export class UsersService {
    * Orders, reviews, and audit logs remain intact for business integrity.
    */
   async anonymizeUser(id: number, adminUserId: number): Promise<{ message: string }> {
-    const user = await this.userRepo.findOne({ where: { id } });
+    // withDeleted: an anonymised row is soft-deleted, and must answer 409, not 404.
+    const user = await this.userRepo.findOne({ where: { id }, withDeleted: true });
     if (!user) throw new NotFoundException('User not found');
-    if (user.status === AccountStatus.INACTIVE && user.email === null) {
+    if (user.deleted_at || user.phone === deletedAccountPhone(id)) {
       throw new ConflictException('User already anonymized');
     }
+    await this.assertNoActiveOrders(id);
 
-    await this.userRepo.update(id, {
-      full_name: 'Deleted User',
-      email: null as any,
-      phone: `deleted_${id}_${Date.now()}`,
-      avatar_url: null as any,
-      address: null as any,
-      status: AccountStatus.INACTIVE,
-      refresh_token: null as any,
-      deleted_at: new Date(),
-    });
-
-    // Audit log — immutable record of who anonymized whom
-    await this.auditService.log({
-      userId: adminUserId,
-      action: 'USER_ANONYMIZED',
-      entityType: 'user',
-      entityId: id,
-      oldValues: {
-        full_name: user.full_name,
-        email: user.email,
-        phone: user.phone,
-        status: user.status,
-      },
-      newValues: {
-        full_name: 'Deleted User',
-        email: null,
-        status: AccountStatus.INACTIVE,
-      },
-    });
-
+    await this.anonymizeAccount(id, { by: 'admin', actorId: adminUserId });
     return { message: 'User anonymized successfully' };
   }
+
+  /** Orders still being fulfilled (PENDING … OUT_FOR_DELIVERY) block a deletion. */
+  async assertNoActiveOrders(userId: number): Promise<void> {
+    const active = await this.orderRepo.count({
+      where: { user: { id: userId }, status: In(ACTIVE_ORDER_STATUSES) },
+    });
+    if (active > 0) {
+      throw new ConflictException(
+        coded('Account has orders that are still being processed', ErrorCode.ACCOUNT_HAS_ACTIVE_ORDERS),
+      );
+    }
+  }
+
+  /**
+   * AUTH-3 — take the person out of an account and keep the business
+   * records. Shared by DELETE /users/me and the admin anonymize route.
+   *
+   * Removed: name, e-mail, phone (replaced by a unique placeholder, which
+   * frees the number for a new signup), password (replaced by a random
+   * value that is not a hash, so no password matches), address, gender,
+   * avatar, reset token; saved addresses, cart, wishlist, notifications;
+   * the link from search logs. Every session is revoked.
+   * Kept without personal data: orders (amounts, items, status history;
+   * shipping address/phone/e-mail and the customer's note are blanked),
+   * payments (amount, status, transaction ids; the raw gateway payload is
+   * cut down to non-personal keys), coupon usage, reviews (shown as
+   * "Deleted User"), audit rows (ids only).
+   *
+   * Sessions are revoked before and after the transaction: a revocation
+   * that fails aborts the deletion (503), and the second pass catches a
+   * session opened in between. The caller blacklists its access token.
+   */
+  async anonymizeAccount(
+    userId: number,
+    opts: { by: 'self' | 'admin'; actorId: number; ipAddress?: string },
+  ): Promise<void> {
+    // The owner ending every session is USER_LOGOUT_ALL; a distinct
+    // ACCOUNT_DELETED value needs a Postgres enum migration (not in AUTH-3).
+    const self = opts.by === 'self';
+    const action = self ? 'ACCOUNT_SELF_DELETED' : 'USER_ANONYMIZED';
+    try {
+      await this.sessionsService.revokeAllUserSessions(
+        userId,
+        self ? SessionRevocationReason.USER_LOGOUT_ALL : SessionRevocationReason.ADMIN_REVOKED,
+      );
+    } catch {
+      this.logger.error(`Account deletion aborted for user ${userId}: sessions could not be revoked`);
+      throw new ServiceUnavailableException('Account could not be deleted. Please try again.');
+    }
+
+    await this.userRepo.manager.transaction(async (m) => {
+      await m.update(User, { id: userId }, {
+        full_name: DELETED_USER_NAME,
+        email: null as any,
+        phone: deletedAccountPhone(userId),
+        password: `!deleted:${randomBytes(32).toString('hex')}`,
+        address: null as any,
+        gender: null as any,
+        avatar_url: null as any,
+        password_reset_token: null as any,
+        password_reset_expires: null as any,
+        must_change_password: false,
+        status: AccountStatus.INACTIVE,
+        deleted_at: new Date(),
+      });
+      await m.query('DELETE FROM "user_addresses" WHERE "user_id" = $1', [userId]);
+      // cart_items and wishlist_items go with their parent (ON DELETE CASCADE).
+      await m.query('DELETE FROM "carts" WHERE "user_id" = $1', [userId]);
+      await m.query('DELETE FROM "wishlists" WHERE "user_id" = $1', [userId]);
+      await m.query('DELETE FROM "notifications" WHERE "user_id" = $1', [userId]);
+      await m.query('UPDATE "search_logs" SET "user_id" = NULL WHERE "user_id" = $1', [userId]);
+      await m.query(
+        `UPDATE "orders" SET "shipping_address" = $2, "shipping_phone" = $2, "shipping_email" = NULL, "notes" = NULL
+          WHERE "user_id" = $1`,
+        [userId, DELETED_PLACEHOLDER],
+      );
+      await m.query(
+        `UPDATE "payments" p
+            SET "gateway_url" = NULL,
+                "gateway_response" = CASE
+                  WHEN jsonb_typeof(p."gateway_response") = 'object' THEN (
+                    SELECT COALESCE(jsonb_object_agg(e.key, e.value), '{}'::jsonb)
+                      FROM jsonb_each(p."gateway_response") AS e
+                     WHERE e.key = ANY($2::text[]))
+                  ELSE NULL END
+           FROM "orders" o
+          WHERE p."order_id" = o."id" AND o."user_id" = $1`,
+        [userId, KEPT_GATEWAY_KEYS],
+      );
+    });
+
+    await this.sessionsService.revokeAllUserSessions(
+      userId,
+      self ? SessionRevocationReason.USER_LOGOUT_ALL : SessionRevocationReason.ADMIN_REVOKED,
+    );
+
+    // Who deleted which account, when and from where. Never the old values.
+    await this.auditService.log({
+      userId: opts.actorId,
+      action,
+      entityType: 'user',
+      entityId: userId,
+      newValues: { status: AccountStatus.INACTIVE, anonymized: true },
+      ipAddress: opts.ipAddress,
+    });
+    this.logger.log(`Account ${userId} anonymized (${action}); sessions revoked`);
+  }
 }
+
+/** Order states that still need the customer's contact details. */
+export const ACTIVE_ORDER_STATUSES: readonly OrderStatus[] = [
+  OrderStatus.PENDING,
+  OrderStatus.CONFIRMED,
+  OrderStatus.PROCESSING,
+  OrderStatus.OUT_FOR_DELIVERY,
+];
+
+const DELETED_USER_NAME = 'Deleted User';
+const DELETED_PLACEHOLDER = 'deleted';
+
+/**
+ * Placeholder phone of a deleted account: unique (one per id), at most
+ * 20 characters (the column is varchar(20); the old `deleted_<id>_<ms>`
+ * was 23+ and failed), and never a valid phone number, so login and
+ * signup validation never match it.
+ */
+export function deletedAccountPhone(userId: number): string {
+  return `deleted-${userId}`;
+}
+
+/**
+ * Payment gateway keys kept after a deletion: ids, amounts and outcome,
+ * needed for accounting and disputes. Anything else in the raw payload
+ * (it may echo the customer's name, phone, e-mail or address) is dropped.
+ */
+export const KEPT_GATEWAY_KEYS: readonly string[] = [
+  'status', 'tran_id', 'val_id', 'bank_tran_id', 'amount', 'store_amount', 'currency',
+  'currency_type', 'currency_amount', 'card_type', 'card_brand', 'tran_date',
+  'validated_on', 'risk_level', 'risk_title', 'error', 'failedreason', 'rejected_at',
+];
