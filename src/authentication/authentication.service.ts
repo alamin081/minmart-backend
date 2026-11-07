@@ -46,6 +46,7 @@ import {
   DEFAULT_ACCESS_EXPIRY,
   TOKEN_TYPE_ACCESS,
   TOKEN_TYPE_REFRESH,
+  TOKEN_FORMAT_RETIRED,
   TOKEN_VERSION,
   checkRefreshToken,
   legacySunsetPassed,
@@ -338,8 +339,11 @@ export class AuthenticationService {
         }
       }
 
-      // ── Legacy path (old tokens without sid) — until the sunset ──
-      return await this.migrateLegacyRefresh(payload, dto.refresh_token);
+      // ── Legacy tokens without sid ──
+      // B8 (AUTH-3): users.refresh_token, the only thing they could be
+      // checked against, is gone, so they are refused whatever
+      // LEGACY_TOKEN_SUNSET_AT says (it passed on 2026-11-06 anyway).
+      throw new UnauthorizedException(coded(TOKEN_FORMAT_RETIRED, ErrorCode.TOKEN_INVALID));
     } catch (err) {
       if (err instanceof UnauthorizedException) throw err;
       // AUTH-1: an expired refresh token means the session is over (log in
@@ -471,8 +475,6 @@ export class AuthenticationService {
         }
       }
     }
-    // Backward compat: clear legacy refresh_token
-    await this.usersService.updateRefreshToken(userId, null);
     return { message: 'Logged out successfully' };
   }
 
@@ -494,7 +496,6 @@ export class AuthenticationService {
       this.logger.error(`Logout-all could not revoke sessions for user ${userId}`);
       throw new ServiceUnavailableException('Logout could not be completed. Please try again.');
     }
-    await this.usersService.updateRefreshToken(userId, null);
     return { message: 'Logged out of all devices', revoked };
   }
 
@@ -553,7 +554,6 @@ export class AuthenticationService {
     await this.accountRecovery.setOwnPassword(userId, hashed);
     await this.sessionsService.revokeAllUserSessions(userId, SessionRevocationReason.PASSWORD_CHANGED);
     await this.blacklistAccessToken(jti, exp);
-    await this.usersService.updateRefreshToken(userId, null);
     this.logger.log(`Password changed for user ${userId}; all sessions revoked, current device re-issued`);
 
     const tokens = await this.openSession(user.id, user.phone, user.role, deviceInfo, ipAddress, client);
@@ -710,8 +710,6 @@ export class AuthenticationService {
 
     // Security fix: revoke ALL sessions on password reset
     await this.sessionsService.revokeAllUserSessions(user.id, SessionRevocationReason.PASSWORD_RESET);
-    await this.usersService.updateRefreshToken(user.id, null);
-
     return { message: 'Password reset successfully' };
   }
 
@@ -769,35 +767,6 @@ export class AuthenticationService {
     ]);
 
     return { access_token, refresh_token };
-  }
-
-  /**
-   * A refresh token from before sessions existed (no sid) — accepted
-   * only until LEGACY_TOKEN_SUNSET_AT (checked by the caller).
-   *
-   * It is checked against users.refresh_token one last time; on success
-   * the user is moved onto a real session (a new sid and a B2 token
-   * pair), and users.refresh_token is cleared so the same legacy token
-   * cannot be replayed. Every use is logged so the sunset can be timed
-   * on evidence: `legacy_refresh_used`.
-   */
-  private async migrateLegacyRefresh(payload: JwtPayload, presented: string) {
-    // users.refresh_token is select:false; findByPhone is the reader that
-    // selects it. Legacy tokens always carried the phone, and the id must
-    // still match the token's subject.
-    const user = payload.phone ? await this.usersService.findByPhone(payload.phone) : null;
-    if (!user || user.id !== payload.sub || !user.refresh_token) {
-      throw new UnauthorizedException(coded('Invalid refresh token', ErrorCode.TOKEN_INVALID));
-    }
-    const matches = await this.hashingProvider.comparePassword(presented, user.refresh_token);
-    if (!matches) {
-      throw new UnauthorizedException(coded('Invalid refresh token', ErrorCode.TOKEN_INVALID));
-    }
-
-    this.logger.warn(`legacy_refresh_used user=${user.id} — migrated to a session`);
-    const tokens = await this.openSession(user.id, user.phone, user.role);
-    await this.usersService.updateRefreshToken(user.id, null);
-    return { message: 'Tokens refreshed successfully', rotated: true, ...tokens };
   }
 
   /** LEGACY_TOKEN_SUNSET_AT has passed: sid-less / typ-less tokens are refused. */

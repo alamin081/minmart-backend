@@ -283,14 +283,12 @@ describe('UsersService.updateRole — session revocation (GAP-19)', () => {
     expect(sessionsService.revokeAllUserSessions).toHaveBeenCalledWith(USER_ID, SessionRevocationReason.ROLE_CHANGED);
   });
 
-  it('clears the legacy refresh token as well', async () => {
+  it('B8 (AUTH-3): no legacy refresh token is written any more (the column is gone, legacy tokens are refused)', async () => {
     await build(Role.ADMIN);
 
     await service.updateRole(USER_ID, { role: Role.USER });
 
-    // Otherwise the demoted admin refreshes through the legacy path and
-    // the revocation achieves nothing.
-    expect(userRepo.update).toHaveBeenCalledWith(USER_ID, { refresh_token: null });
+    expect(JSON.stringify(userRepo.update.mock.calls)).not.toContain('refresh_token');
   });
 
   it('revokes on promotion too, not only demotion', async () => {

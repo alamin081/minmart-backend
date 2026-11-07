@@ -105,7 +105,6 @@ export class AccountRecoveryService {
         must_change_password: true,
         password_reset_token: () => 'NULL',
         password_reset_expires: () => 'NULL',
-        refresh_token: () => 'NULL',
       })
       .where('id = :id', { id: targetId })
       .execute();

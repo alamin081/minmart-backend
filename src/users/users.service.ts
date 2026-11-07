@@ -96,7 +96,7 @@ export class UsersService {
       select: [
         'id', 'full_name', 'email', 'phone', 'password',
         'role', 'status', 'address', 'gender', 'avatar_url',
-        'refresh_token', 'created_at',
+        'created_at',
       ],
     });
   }
@@ -109,7 +109,7 @@ export class UsersService {
       where: { email },
       select: [
         'id', 'full_name', 'email', 'phone', 'password',
-        'role', 'status', 'refresh_token',
+        'role', 'status',
         'password_reset_token', 'password_reset_expires',
       ],
     });
@@ -236,7 +236,6 @@ export class UsersService {
     // Security: revoke all sessions when suspending or deactivating
     if (dto.status === AccountStatus.SUSPENDED || dto.status === AccountStatus.INACTIVE) {
       await this.sessionsService.revokeAllUserSessions(userId, SessionRevocationReason.ACCOUNT_SUSPENDED);
-      await this.updateRefreshToken(userId, null);
     }
 
     return saved;
@@ -271,20 +270,12 @@ export class UsersService {
     // signing the user out of every device.
     if (previousRole !== dto.role) {
       await this.sessionsService.revokeAllUserSessions(userId, SessionRevocationReason.ROLE_CHANGED);
-      await this.updateRefreshToken(userId, null);
       this.logger.warn(
         `Role changed for user ${userId}: ${previousRole} -> ${dto.role}; all sessions revoked`,
       );
     }
 
     return saved;
-  }
-
-  /**
-   * Update refresh token (used by auth)
-   */
-  async updateRefreshToken(userId: number, hashedToken: string | null): Promise<void> {
-    await this.userRepo.update(userId, { refresh_token: hashedToken as any });
   }
 
   /**
