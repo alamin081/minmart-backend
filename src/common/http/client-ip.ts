@@ -71,7 +71,108 @@ export function parseTrustedProxies(raw: unknown): string[] {
   return entries;
 }
 
-/** The client address Express derived under `trust proxy`. */
+/** "::ffff:203.0.113.5" → "203.0.113.5"; other addresses unchanged (IPv6 lower-cased). */
+export function normalizeIp(ip: string): string {
+  const v = ip.trim().toLowerCase();
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(v);
+  return mapped && isIP(mapped[1]) === 4 ? mapped[1] : v;
+}
+
+/** The client address Express derived under `trust proxy` (IPv4-mapped IPv6 as plain IPv4). */
 export function resolveClientIp(req: Request): string {
-  return req.ip || req.socket?.remoteAddress || 'unknown';
+  const ip = req.ip || req.socket?.remoteAddress;
+  return ip ? normalizeIp(ip) : 'unknown';
+}
+
+/**
+ * ============================================================
+ * AUTH-2 (T-CONN A2) — where the client address comes from
+ * ============================================================
+ *
+ * Measured 2026-11-07 (docs/mobile/PHASE_1_ADDENDUM_DIRECT_BACKEND.md):
+ * with Docker Desktop, everything that reaches the published port
+ * 127.0.0.1:3000 — Windows tools, the emulator, AND cloudflared for
+ * api-dev — arrives from the Docker gateway (172.18.0.1). That address
+ * is in `uniquelocal`, so it is a trusted proxy, and Express believed a
+ * client-typed X-Forwarded-For: a direct caller could choose its own IP.
+ * The gateway cannot be distrusted either, because the tunnel uses it too.
+ *
+ * CLIENT_IP_SOURCE decides which header a trusted proxy may name the
+ * client with:
+ *
+ *  - "cf-connecting-ip" (default): only CF-Connecting-IP. Cloudflare sets
+ *    it to the address that connected to the edge and refuses a
+ *    client-supplied one. X-Forwarded-For is rebuilt from it, or removed
+ *    when it is missing or not a single valid IP — so on every path the
+ *    client's own X-Forwarded-For is ignored:
+ *      phone → Cloudflare → cloudflared → gateway → backend: CF value
+ *      emulator / local tool → gateway → backend: the gateway address
+ *      browser → Cloudflare → Next.js → backend: CF value (the frontend
+ *        middleware already sets X-Forwarded-For from the same header)
+ *  - "x-forwarded-for": the B6 behaviour (right-most untrusted
+ *    X-Forwarded-For entry). Only for a deployment with a non-Cloudflare
+ *    proxy in front.
+ *
+ * A request whose socket is NOT a trusted proxy keeps nothing: its
+ * CF-Connecting-IP is removed too, so no later code can read it.
+ *
+ * Residual (same as the frontend middleware's): a process on the host
+ * itself can reach the gateway hop and send CF-Connecting-IP. Closing
+ * that needs a secret only Cloudflare adds (owner, Cloudflare transform
+ * rule) or cloudflared on its own fixed address in the compose network.
+ */
+export const CLIENT_IP_SOURCES = ['cf-connecting-ip', 'x-forwarded-for'] as const;
+export type ClientIpSource = (typeof CLIENT_IP_SOURCES)[number];
+export const DEFAULT_CLIENT_IP_SOURCE: ClientIpSource = 'cf-connecting-ip';
+
+export function parseClientIpSource(raw: unknown): ClientIpSource {
+  const value = typeof raw === 'string' && raw.trim() !== '' ? raw.trim().toLowerCase() : DEFAULT_CLIENT_IP_SOURCE;
+  if (!(CLIENT_IP_SOURCES as readonly string[]).includes(value)) {
+    throw new Error(`Invalid CLIENT_IP_SOURCE: expected one of ${CLIENT_IP_SOURCES.join(', ')}.`);
+  }
+  return value as ClientIpSource;
+}
+
+/** Express' compiled `trust proxy` function: (address, hop index) → trusted? */
+export type TrustFn = (addr: string, i: number) => boolean;
+
+type HeaderBag = Record<string, string | string[] | undefined>;
+
+/** A single valid IP from a header value, normalised; undefined otherwise. */
+function singleIp(value: string | string[] | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const v = value.trim();
+  if (v === '' || v.includes(',')) return undefined;
+  return isIP(v) ? normalizeIp(v) : undefined;
+}
+
+/**
+ * Rewrites the forwarded headers of one request in place (see above).
+ * Runs before anything reads req.ip; Express derives req.ip from the
+ * headers when it is read.
+ */
+export function sanitizeForwardedHeaders(headers: HeaderBag, peer: string | undefined, trust: TrustFn, source: ClientIpSource): void {
+  const trusted = !!peer && trust(peer, 0);
+  if (!trusted) {
+    delete headers['cf-connecting-ip'];
+    return;
+  }
+  if (source !== 'cf-connecting-ip') return;
+  const cf = singleIp(headers['cf-connecting-ip']);
+  if (cf) {
+    headers['cf-connecting-ip'] = cf;
+    headers['x-forwarded-for'] = cf;
+  } else {
+    delete headers['cf-connecting-ip'];
+    delete headers['x-forwarded-for'];
+  }
+  delete headers['forwarded'];
+}
+
+/** Express middleware for sanitizeForwardedHeaders; register right after `trust proxy`. */
+export function forwardedHeadersMiddleware(trust: TrustFn, source: ClientIpSource) {
+  return (req: Request, _res: unknown, next: () => void): void => {
+    sanitizeForwardedHeaders(req.headers as HeaderBag, req.socket?.remoteAddress, trust, source);
+    next();
+  };
 }

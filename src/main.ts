@@ -12,7 +12,7 @@ import helmet from 'helmet';
 // default import would compile to `undefined` at runtime.
 import * as cookieParser from 'cookie-parser';
 import { corsOptions, parseFrontendOrigin } from './config/cors.config';
-import { parseTrustedProxies } from './common/http/client-ip';
+import { forwardedHeadersMiddleware, parseClientIpSource, parseTrustedProxies, TrustFn } from './common/http/client-ip';
 import { ContextLogger } from './common/logger/context-logger';
 
 
@@ -27,6 +27,11 @@ async function bootstrap() {
   // loopback,uniquelocal — the Next.js container on the Docker network).
   // Validated at startup; see common/http/client-ip.ts for the chain.
   app.set('trust proxy', parseTrustedProxies(process.env.TRUSTED_PROXIES));
+  // AUTH-2 (T-CONN A2): the client IP comes from CF-Connecting-IP of a
+  // trusted proxy only; a client's own X-Forwarded-For is dropped. Must
+  // run before anything reads req.ip (throttler, sessions, audit).
+  const trustFn = app.getHttpAdapter().getInstance().get('trust proxy fn') as TrustFn;
+  app.use(forwardedHeadersMiddleware(trustFn, parseClientIpSource(process.env.CLIENT_IP_SOURCE)));
 
   // ─── Startup Environment Check ─────────────────────────────────
   const nodeEnv = process.env.NODE_ENV || 'development';
