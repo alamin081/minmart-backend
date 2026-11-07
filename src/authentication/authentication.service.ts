@@ -52,6 +52,16 @@ import {
 } from './token-policy';
 import * as crypto from 'crypto';
 
+/**
+ * AUTH-3: the one answer to a forgot-password request by phone. Identical
+ * for an unknown number, an account without e-mail and one with e-mail.
+ * Phone-only customers are told to contact support (an admin reset, B5b);
+ * SMS recovery is AUTH-OTP.
+ */
+export const FORGOT_PASSWORD_PHONE_MESSAGE =
+  'If this phone number has an account with an e-mail address, a reset link has been sent to that e-mail. ' +
+  'Otherwise, please contact MinMart support to recover your account.';
+
 @Injectable()
 export class AuthenticationService {
   private readonly logger = new Logger(AuthenticationService.name);
@@ -628,28 +638,46 @@ export class AuthenticationService {
    * Forgot password — sends reset token via email
    */
   async forgotPassword(dto: ForgotPasswordDto) {
-    const user = await this.usersService.findByEmail(dto.email);
+    // AUTH-3: a phone-only request (no e-mail in the body). Same answer
+    // whether the number is unknown, has no e-mail, or has one: the link
+    // goes to the account's e-mail and the response never says which.
+    if (dto.email === undefined && dto.phone !== undefined) {
+      const user = await this.usersService.findByPhone(dto.phone);
+      if (user?.email && user.status === AccountStatus.ACTIVE) {
+        await this.sendResetLink(user.id, user.email, user.full_name);
+      } else {
+        // Same bcrypt cost as a real reset, so timing does not tell either.
+        await this.hashingProvider.hashpassword(crypto.randomBytes(32).toString('hex'));
+      }
+      return { message: FORGOT_PASSWORD_PHONE_MESSAGE };
+    }
+
+    const user = await this.usersService.findByEmail(dto.email as string);
 
     // Always return success to prevent email enumeration
     if (!user) {
       return { message: 'If the email exists, a reset link has been sent' };
     }
 
+    await this.sendResetLink(user.id, dto.email as string, user.full_name);
+    return { message: 'If the email exists, a reset link has been sent' };
+  }
+
+  /** Store a fresh reset token (30 min) and e-mail the web reset link. */
+  private async sendResetLink(userId: number, email: string, fullName: string): Promise<void> {
     const resetToken = crypto.randomBytes(32).toString('hex');
     const hashedToken = await this.hashingProvider.hashpassword(resetToken);
     const expires = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
 
-    await this.usersService.updatePasswordResetToken(user.id, hashedToken, expires);
+    await this.usersService.updatePasswordResetToken(userId, hashedToken, expires);
 
     // Send reset email
     try {
-      const resetUrl = `${this.configService.get('FRONTEND_URL')}/reset-password?token=${resetToken}&email=${dto.email}`;
-      await this.emailService.sendPasswordResetEmail(dto.email, user.full_name, resetUrl);
+      const resetUrl = `${this.configService.get('FRONTEND_URL')}/reset-password?token=${resetToken}&email=${email}`;
+      await this.emailService.sendPasswordResetEmail(email, fullName, resetUrl);
     } catch (e) {
       this.logger.warn(`Password reset email failed: ${e.message}`);
     }
-
-    return { message: 'If the email exists, a reset link has been sent' };
   }
 
   /**
