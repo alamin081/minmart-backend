@@ -75,6 +75,10 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   parseTrustedProxies(config.TRUSTED_PROXIES);
   // AUTH-2: which header a trusted proxy may name the client with.
   parseClientIpSource(config.CLIENT_IP_SOURCE);
+  // AUTH-2: optional secret only Cloudflare adds (X-MM-Edge-Auth); long and random when set.
+  if (config.EDGE_AUTH_SECRET !== undefined && config.EDGE_AUTH_SECRET !== '' && String(config.EDGE_AUTH_SECRET).trim().length < 32) {
+    throw new Error('Invalid EDGE_AUTH_SECRET: expected at least 32 characters.');
+  }
   // B6: per-session refresh throttle — positive integers when set.
   // AUTH-2: every rate-limit override is a positive integer too.
   for (const key of ['REFRESH_SESSION_LIMIT', 'REFRESH_SESSION_TTL_SECONDS', ...RATE_LIMIT_ENV_KEYS]) {

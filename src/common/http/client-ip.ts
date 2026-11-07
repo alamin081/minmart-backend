@@ -1,4 +1,5 @@
 import { isIP } from 'net';
+import { createHash, timingSafeEqual } from 'crypto';
 import { Request } from 'express';
 
 /**
@@ -117,10 +118,21 @@ export function resolveClientIp(req: Request): string {
  * CF-Connecting-IP is removed too, so no later code can read it.
  *
  * Residual (same as the frontend middleware's): a process on the host
- * itself can reach the gateway hop and send CF-Connecting-IP. Closing
- * that needs a secret only Cloudflare adds (owner, Cloudflare transform
- * rule) or cloudflared on its own fixed address in the compose network.
+ * itself can reach the gateway hop and send CF-Connecting-IP. EDGE_AUTH_SECRET
+ * closes it once the owner adds a Cloudflare request-header rule that sets
+ * X-MM-Edge-Auth to that secret: CF-Connecting-IP is then believed only
+ * with the right secret. The header is always removed before anything
+ * else sees it. Unset (default): not checked.
  */
+export const EDGE_AUTH_HEADER = 'x-mm-edge-auth';
+
+/** Constant-time comparison of the edge secret (hashes first, so lengths never leak). */
+function edgeSecretOk(presented: string | string[] | undefined, secret: string): boolean {
+  if (typeof presented !== 'string' || presented === '') return false;
+  const a = createHash('sha256').update(presented).digest();
+  const b = createHash('sha256').update(secret).digest();
+  return timingSafeEqual(a, b);
+}
 export const CLIENT_IP_SOURCES = ['cf-connecting-ip', 'x-forwarded-for'] as const;
 export type ClientIpSource = (typeof CLIENT_IP_SOURCES)[number];
 export const DEFAULT_CLIENT_IP_SOURCE: ClientIpSource = 'cf-connecting-ip';
@@ -151,14 +163,23 @@ function singleIp(value: string | string[] | undefined): string | undefined {
  * Runs before anything reads req.ip; Express derives req.ip from the
  * headers when it is read.
  */
-export function sanitizeForwardedHeaders(headers: HeaderBag, peer: string | undefined, trust: TrustFn, source: ClientIpSource): void {
+export function sanitizeForwardedHeaders(
+  headers: HeaderBag,
+  peer: string | undefined,
+  trust: TrustFn,
+  source: ClientIpSource,
+  edgeSecret?: string,
+): void {
+  const presented = headers[EDGE_AUTH_HEADER];
+  delete headers[EDGE_AUTH_HEADER];
   const trusted = !!peer && trust(peer, 0);
   if (!trusted) {
     delete headers['cf-connecting-ip'];
     return;
   }
   if (source !== 'cf-connecting-ip') return;
-  const cf = singleIp(headers['cf-connecting-ip']);
+  const proven = !edgeSecret || edgeSecretOk(presented, edgeSecret);
+  const cf = proven ? singleIp(headers['cf-connecting-ip']) : undefined;
   if (cf) {
     headers['cf-connecting-ip'] = cf;
     headers['x-forwarded-for'] = cf;
@@ -170,9 +191,10 @@ export function sanitizeForwardedHeaders(headers: HeaderBag, peer: string | unde
 }
 
 /** Express middleware for sanitizeForwardedHeaders; register right after `trust proxy`. */
-export function forwardedHeadersMiddleware(trust: TrustFn, source: ClientIpSource) {
+export function forwardedHeadersMiddleware(trust: TrustFn, source: ClientIpSource, edgeSecret?: string) {
+  const secret = edgeSecret && edgeSecret.trim() !== '' ? edgeSecret : undefined;
   return (req: Request, _res: unknown, next: () => void): void => {
-    sanitizeForwardedHeaders(req.headers as HeaderBag, req.socket?.remoteAddress, trust, source);
+    sanitizeForwardedHeaders(req.headers as HeaderBag, req.socket?.remoteAddress, trust, source, secret);
     next();
   };
 }

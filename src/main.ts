@@ -31,7 +31,7 @@ async function bootstrap() {
   // trusted proxy only; a client's own X-Forwarded-For is dropped. Must
   // run before anything reads req.ip (throttler, sessions, audit).
   const trustFn = app.getHttpAdapter().getInstance().get('trust proxy fn') as TrustFn;
-  app.use(forwardedHeadersMiddleware(trustFn, parseClientIpSource(process.env.CLIENT_IP_SOURCE)));
+  app.use(forwardedHeadersMiddleware(trustFn, parseClientIpSource(process.env.CLIENT_IP_SOURCE), process.env.EDGE_AUTH_SECRET));
 
   // ─── Startup Environment Check ─────────────────────────────────
   const nodeEnv = process.env.NODE_ENV || 'development';

@@ -169,3 +169,30 @@ describe('AUTH-2: forwarded-header helpers', () => {
     expect(h['x-forwarded-for']).toBeUndefined();
   });
 });
+
+describe('AUTH-2: optional edge secret (EDGE_AUTH_SECRET)', () => {
+  const trustAll: TrustFn = () => true;
+
+  it('with the right secret, CF-Connecting-IP is believed and the secret header is removed', () => {
+    const h: Record<string, string | undefined> = { 'cf-connecting-ip': '119.15.154.137', 'x-mm-edge-auth': 's3cret-value' };
+    sanitizeForwardedHeaders(h, '172.18.0.1', trustAll, 'cf-connecting-ip', 's3cret-value');
+    expect(h).toEqual({ 'cf-connecting-ip': '119.15.154.137', 'x-forwarded-for': '119.15.154.137' });
+  });
+
+  it('a host-local caller without (or with a wrong) secret cannot name an IP', () => {
+    for (const presented of [undefined, '', 'guess']) {
+      const h: Record<string, string | undefined> = { 'cf-connecting-ip': '1.2.3.4', 'x-forwarded-for': '1.2.3.4', 'x-mm-edge-auth': presented };
+      sanitizeForwardedHeaders(h, '172.18.0.1', trustAll, 'cf-connecting-ip', 's3cret-value');
+      expect(h['cf-connecting-ip']).toBeUndefined();
+      expect(h['x-forwarded-for']).toBeUndefined();
+      expect(h['x-mm-edge-auth']).toBeUndefined();
+    }
+  });
+
+  it('unset: not checked (default), but a stray secret header is still removed', () => {
+    const h: Record<string, string | undefined> = { 'cf-connecting-ip': '119.15.154.137', 'x-mm-edge-auth': 'anything' };
+    sanitizeForwardedHeaders(h, '172.18.0.1', trustAll, 'cf-connecting-ip');
+    expect(h['x-forwarded-for']).toBe('119.15.154.137');
+    expect(h['x-mm-edge-auth']).toBeUndefined();
+  });
+});
