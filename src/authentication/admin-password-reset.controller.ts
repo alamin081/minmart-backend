@@ -1,5 +1,6 @@
 import { Controller, Header, HttpCode, HttpStatus, Param, ParseIntPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import { RATE_LIMITS, throttle, userOrIpTracker } from '../config/rate-limits';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
 import { AccountRecoveryService } from './account-recovery.service';
@@ -11,7 +12,8 @@ import { ApiStandardErrors } from '../common/swagger';
 import { resolveClientIp } from '../common/http/client-ip';
 
 /** Admin-assisted reset: 10 per 15 minutes per address. */
-const ADMIN_RESET_THROTTLE = { default: { limit: 10, ttl: 15 * 60_000 } };
+// AUTH-2: per acting admin (signed in), not per IP. config/rate-limits.ts.
+const ADMIN_RESET_THROTTLE = { default: throttle(RATE_LIMITS.adminReset, userOrIpTracker) };
 
 /**
  * B5b — POST /admin/users/:id/reset-password (05 §2.5, GAP-04 interim).

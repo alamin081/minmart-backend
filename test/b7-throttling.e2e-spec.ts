@@ -32,11 +32,21 @@ import { parseTrustedProxies } from '../src/common/http/client-ip';
 import { AuthenticationController } from '../src/authentication/authentication.controller';
 import { AuthenticationService } from '../src/authentication/authentication.service';
 import { RefreshSessionThrottleGuard } from '../src/authentication/refresh-session-throttle.guard';
+import { AccountRateLimitGuard } from '../src/authentication/account-rate-limit.guard';
 import { FailOpenThrottlerStorage } from '../src/redis/fail-open-throttler.storage';
 import { LoginRateLimitedException } from '../src/authentication/login-attempts.service';
 import { GlobalExceptionFilter } from '../src/common/filters/http-exception.filter';
 
-const LOGIN_LIMIT = 10; // LOGIN_THROTTLE in authentication.controller.ts
+// AUTH-2: the login per-IP default is 300/min now (config/rate-limits.ts);
+// these tests are about which bucket a request lands in, so they pin a
+// small limit through its env key.
+const LOGIN_LIMIT = 10;
+beforeAll(() => {
+  process.env.RATE_LOGIN_IP_LIMIT = String(LOGIN_LIMIT);
+});
+afterAll(() => {
+  delete process.env.RATE_LOGIN_IP_LIMIT;
+});
 const PHONE = '01990000920';
 const IP_A = '203.0.113.10';
 const IP_B = '203.0.113.20';
@@ -70,6 +80,8 @@ async function appWith(opts: { trusted: string; redisReady?: boolean }) {
     ],
   })
     .overrideGuard(RefreshSessionThrottleGuard)
+    .useValue({ canActivate: () => true })
+    .overrideGuard(AccountRateLimitGuard)
     .useValue({ canActivate: () => true })
     .compile();
 
@@ -180,6 +192,8 @@ describe('login progressive delay over HTTP: parallel attempt → 429 LOGIN_RATE
       ],
     })
       .overrideGuard(RefreshSessionThrottleGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(AccountRateLimitGuard)
       .useValue({ canActivate: () => true })
       .compile();
     const app = moduleRef.createNestApplication();

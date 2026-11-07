@@ -14,6 +14,8 @@ import { CookieCredential } from '../common/guards/csrf.guard';
 import { AllowWhilePasswordChangeRequired } from '../common/guards/must-change-password.guard';
 import { resolveClientIp } from '../common/http/client-ip';
 import { RefreshSessionThrottleGuard } from './refresh-session-throttle.guard';
+import { AccountRateLimit, AccountRateLimitGuard } from './account-rate-limit.guard';
+import { RATE_LIMITS, ipTracker, throttle, userOrIpTracker } from '../config/rate-limits';
 import { AuthenticationService } from './authentication.service';
 import { LoginRateLimitedException } from './login-attempts.service';
 import { SignupDto } from './dto/signup.dto';
@@ -28,33 +30,22 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { ApiStandardErrors } from '../common/swagger';
 
 /**
- * Per-route rate limits for the credential endpoints.
+ * Per-route rate limits for the credential endpoints (AUTH-2).
  *
- * The global ThrottlerGuard allows 100 requests a minute per IP
- * (app.module.ts), which is a sane default for reading a product list
- * and far too generous for guessing a password. These override it.
- *
- * ThrottlerGuard keys on the client IP, so this is IP-scoped only.
- * Per-phone counters and progressive delay are B7 — until then an
- * attacker with many source addresses is slowed but not stopped, and
- * these limits are deliberately above what a human ever reaches so
- * that a shared NAT does not lock out a whole office.
- *
- * `ttl` is milliseconds.
+ * These override the global user-or-IP limit. They always count per
+ * client IP, even when a token is sent, and they are high on purpose:
+ * thousands of customers can share one carrier NAT address (S7). The
+ * account-side limits sit next to them — LoginAttemptsService (per-phone
+ * delay, per-IP failure cap), RefreshSessionThrottleGuard (per session),
+ * AccountRateLimitGuard (per phone / e-mail). Values and
+ * env keys: config/rate-limits.ts.
  */
-const MINUTE = 60_000;
-
-/** Password guessing: 10 attempts a minute from one address. */
-const LOGIN_THROTTLE = { default: { limit: 10, ttl: MINUTE } };
-
-/** Token endpoint. Higher, because many tabs may refresh at once. */
-const REFRESH_THROTTLE = { default: { limit: 30, ttl: MINUTE } };
-
-/** Reset flows also send email, so they are the tightest. */
-const RESET_THROTTLE = { default: { limit: 5, ttl: 15 * MINUTE } };
-
-/** Account creation. */
-const SIGNUP_THROTTLE = { default: { limit: 5, ttl: 15 * MINUTE } };
+const LOGIN_THROTTLE = { default: throttle(RATE_LIMITS.loginIp, ipTracker) };
+const REFRESH_THROTTLE = { default: throttle(RATE_LIMITS.refreshIp, ipTracker) };
+const RESET_THROTTLE = { default: throttle(RATE_LIMITS.resetIp, ipTracker) };
+const SIGNUP_THROTTLE = { default: throttle(RATE_LIMITS.signupIp, ipTracker) };
+/** Signed-in route: per user, never per IP. */
+const CHANGE_PASSWORD_THROTTLE = { default: throttle(RATE_LIMITS.changePassword, userOrIpTracker) };
 
 @ApiTags('Auth')
 // AUTH-1: documented for the mobile contract (docs/mobile/MOBILE_AUTH_CONTRACT.md)
@@ -71,6 +62,8 @@ export class AuthenticationController {
 
   @Public()
   @Throttle(SIGNUP_THROTTLE)
+  @AccountRateLimit({ name: 'signup-phone', field: 'phone', kind: 'phone', spec: RATE_LIMITS.signupPhone })
+  @UseGuards(AccountRateLimitGuard)
   @Post('signup')
   @ApiOperation({ summary: 'Register a new user account' })
   @ApiStandardErrors()
@@ -174,7 +167,7 @@ export class AuthenticationController {
 
   @ApiBearerAuth('access-token')
   @AllowWhilePasswordChangeRequired()
-  @Throttle(RESET_THROTTLE)
+  @Throttle(CHANGE_PASSWORD_THROTTLE)
   @Post('change-password')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Change password; signs out every other device and re-issues this one' })
@@ -215,6 +208,8 @@ export class AuthenticationController {
 
   @Public()
   @Throttle(RESET_THROTTLE)
+  @AccountRateLimit({ name: 'forgot-email', field: 'email', kind: 'email', spec: RATE_LIMITS.forgotEmail })
+  @UseGuards(AccountRateLimitGuard)
   @Post('forgot-password')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Request a password reset email' })
@@ -225,6 +220,8 @@ export class AuthenticationController {
 
   @Public()
   @Throttle(RESET_THROTTLE)
+  @AccountRateLimit({ name: 'reset-email', field: 'email', kind: 'email', spec: RATE_LIMITS.resetEmail })
+  @UseGuards(AccountRateLimitGuard)
   @Post('reset-password')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Reset password using email token' })

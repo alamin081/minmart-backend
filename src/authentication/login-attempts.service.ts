@@ -20,6 +20,14 @@
  *     pair and is never blocked by it.
  *   - Counters: the failure count expires WINDOW_MS (15 min) after the
  *     most recent failure, and is deleted by a successful login.
+ *   - AUTH-2: a cap on FAILED logins per client IP (LOGIN_IP_FAILURE_LIMIT,
+ *     default 100 per 15 min, fixed window from the first failure). Over
+ *     it, every login from that IP gets 429 LOGIN_RATE_LIMITED with
+ *     Retry-After until the window ends — this is what stops one address
+ *     from trying many phone numbers. Successful logins never count, so
+ *     customers sharing a carrier NAT address do not use it up by signing
+ *     in. The check runs before the password is compared (no bcrypt work
+ *     for a capped IP). No IP is known ("unknown") → not counted.
  *   - Unknown and known phone numbers go through exactly the same path
  *     (same counter, same delay, same message), so the delay reveals
  *     nothing about which numbers have accounts.
@@ -37,6 +45,7 @@ import { ConfigService } from '@nestjs/config';
 import type Redis from 'ioredis';
 import { createHmac, randomBytes } from 'crypto';
 import { REDIS_CLIENT } from '../redis/redis.constants';
+import { RATE_LIMITS, limitOf } from '../config/rate-limits';
 
 export const LOGIN_DELAY_BASE_MS = 1_000;
 export const LOGIN_DELAY_CAP_MS = 15_000;
@@ -72,6 +81,10 @@ interface AttemptStore {
   fail(phoneKey: string, pairKey: string): Promise<FailOutcome>;
   release(pairKey: string): Promise<void>;
   succeed(phoneKey: string, pairKey: string): Promise<void>;
+  /** AUTH-2: failed logins from one IP in the current window, and ms until the window ends. */
+  ipFailures(ipKey: string): Promise<{ count: number; ttlMs: number }>;
+  /** AUTH-2: count one failed login for the IP (fixed window from the first). */
+  ipFail(ipKey: string, windowMs: number): Promise<void>;
 }
 
 // ─── Redis (atomic, Redis clock) ─────────────────────────────
@@ -114,6 +127,11 @@ redis.call('HSET', KEYS[2], 'nb', now + hold, 'st', 'd')
 redis.call('PEXPIRE', KEYS[2], hold)
 return {d, c}`;
 
+/** AUTH-2: KEYS[1]=ip ARGV: windowMs. The window starts at the first failure. */
+const LUA_IP_FAIL = `local c = redis.call('INCR', KEYS[1])
+if c == 1 or redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[1])) end
+return c`;
+
 /** B7b-2: the delay to apply and the phone's failure count in the window. */
 export interface FailOutcome {
   delayMs: number;
@@ -147,6 +165,15 @@ class RedisAttemptStore implements AttemptStore {
 
   async succeed(phoneKey: string, pairKey: string): Promise<void> {
     await this.client.del(phoneKey, pairKey);
+  }
+
+  async ipFailures(ipKey: string): Promise<{ count: number; ttlMs: number }> {
+    const [count, ttl] = await Promise.all([this.client.get(ipKey), this.client.pttl(ipKey)]);
+    return { count: Number(count ?? 0), ttlMs: Math.max(0, Number(ttl)) };
+  }
+
+  async ipFail(ipKey: string, windowMs: number): Promise<void> {
+    await this.client.eval(LUA_IP_FAIL, 1, ipKey, windowMs);
   }
 }
 
@@ -224,6 +251,17 @@ export class MemoryAttemptStore implements AttemptStore {
     this.entries.delete(phoneKey);
     this.entries.delete(pairKey);
   }
+
+  async ipFailures(ipKey: string): Promise<{ count: number; ttlMs: number }> {
+    const e = this.live(ipKey);
+    return e ? { count: e.c, ttlMs: Math.max(0, e.expiresAt - this.now()) } : { count: 0, ttlMs: 0 };
+  }
+
+  async ipFail(ipKey: string, windowMs: number): Promise<void> {
+    const e = this.live(ipKey);
+    const t = this.now();
+    this.put(ipKey, { c: (e?.c ?? 0) + 1, nb: 0, expiresAt: e ? e.expiresAt : t + windowMs });
+  }
 }
 
 // ─── The service ─────────────────────────────────────────────
@@ -267,6 +305,17 @@ export class LoginAttemptsService {
     const phoneId = this.hash(`p|${String(phone ?? '').trim()}`);
     const phoneKey = `login:fail:${phoneId}`;
     const pairKey = `login:gate:${this.hash(`a|${phoneId}|${clientIp || 'unknown'}`)}`;
+    const ipKey = clientIp && clientIp !== 'unknown' ? `login:ipfail:${this.hash(`i|${clientIp}`)}` : undefined;
+    const ipSpec = RATE_LIMITS.loginIpFailures;
+
+    // AUTH-2: per-IP failure cap, before the gate and before any bcrypt work.
+    // Its own fallback: a failing IP counter never moves the gate to memory.
+    if (ipKey) {
+      const ip = await this.ipCall((s) => s.ipFailures(ipKey));
+      if (ip && ip.count >= limitOf(ipSpec)) {
+        throw new LoginRateLimitedException(Math.max(1, Math.ceil(ip.ttlMs / 1000)));
+      }
+    }
 
     let store = this.pick();
     let result: BeginResult;
@@ -299,6 +348,7 @@ export class LoginAttemptsService {
         const outcome = await call((s) => s.fail(phoneKey, pairKey)).catch(
           (): FailOutcome => ({ delayMs: LOGIN_DELAY_BASE_MS, failures: 0 }),
         );
+        if (ipKey) await this.ipCall((s) => s.ipFail(ipKey, ipSpec.ttlMs));
         await this.sleep(outcome.delayMs);
         return outcome.failures;
       },
@@ -312,6 +362,18 @@ export class LoginAttemptsService {
         await call((s) => s.release(pairKey)).catch(() => undefined);
       },
     };
+  }
+
+  /** AUTH-2: an IP-counter call on the shared store, else memory; undefined if both fail. */
+  private async ipCall<T>(fn: (s: AttemptStore) => Promise<T>): Promise<T | undefined> {
+    const store = this.pick();
+    try {
+      return await fn(store);
+    } catch (err) {
+      if (store === this.memory) return undefined;
+      this.logFallback(err);
+      return fn(this.memory).catch(() => undefined);
+    }
   }
 
   /** Overridable in tests. */

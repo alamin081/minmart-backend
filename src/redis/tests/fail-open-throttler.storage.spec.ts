@@ -113,14 +113,31 @@ describe('app.module throttler wiring (getThrottlerConfig through Nest DI)', () 
     await moduleRef.close();
   });
 
-  it('keeps the existing limits: THROTTLE_LIMIT per THROTTLE_TTL, default 100 per 60 s', () => {
-    const cfg = getThrottlerConfig({ get: () => undefined } as never, null);
-    expect(cfg).toMatchObject({ throttlers: [{ ttl: 60000, limit: 100 }] });
-    shutdown(cfg);
+  // AUTH-2: per user when signed in, per IP otherwise (was THROTTLE_LIMIT per IP, 100).
+  it('limits: THROTTLE_TTL window (default 60 s), user 300 / IP 600 by default, env overrides', () => {
+    const ctxFor = (req: Record<string, unknown>) => ({ switchToHttp: () => ({ getRequest: () => req }) }) as never;
+    const cfg = getThrottlerConfig({ get: () => undefined } as never, null) as { throttlers: Array<{ ttl: number; limit: (c: never) => number; getTracker: (r: never) => string }> };
+    const t = cfg.throttlers[0];
+    expect(t.ttl).toBe(60000);
+    expect(t.limit(ctxFor({ user: { sub: 5 } }))).toBe(300);
+    expect(t.limit(ctxFor({ ip: '203.0.113.5' }))).toBe(600);
+    expect(t.getTracker({ user: { sub: 5 }, ip: '203.0.113.5' } as never)).toBe('user:5');
+    expect(t.getTracker({ ip: '203.0.113.5' } as never)).toBe('ip:203.0.113.5');
+    shutdown(cfg as never);
 
-    const env: Record<string, number> = { THROTTLE_TTL: 30000, THROTTLE_LIMIT: 7 };
-    const custom = getThrottlerConfig({ get: (k: string) => env[k] } as never, null);
-    expect(custom).toMatchObject({ throttlers: [{ ttl: 30000, limit: 7 }] });
-    shutdown(custom);
+    const env: Record<string, number> = { THROTTLE_TTL: 30000 };
+    const saved = { u: process.env.THROTTLE_USER_LIMIT, i: process.env.THROTTLE_IP_LIMIT };
+    process.env.THROTTLE_USER_LIMIT = '7';
+    process.env.THROTTLE_IP_LIMIT = '9';
+    try {
+      const custom = getThrottlerConfig({ get: (k: string) => env[k] } as never, null) as typeof cfg;
+      expect(custom.throttlers[0].ttl).toBe(30000);
+      expect(custom.throttlers[0].limit(ctxFor({ user: { sub: 5 } }))).toBe(7);
+      expect(custom.throttlers[0].limit(ctxFor({}))).toBe(9);
+      shutdown(custom as never);
+    } finally {
+      if (saved.u === undefined) delete process.env.THROTTLE_USER_LIMIT; else process.env.THROTTLE_USER_LIMIT = saved.u;
+      if (saved.i === undefined) delete process.env.THROTTLE_IP_LIMIT; else process.env.THROTTLE_IP_LIMIT = saved.i;
+    }
   });
 });
