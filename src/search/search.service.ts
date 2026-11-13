@@ -5,6 +5,7 @@ import { Product } from '../products/entities/product.entity';
 import { ProductVariant } from '../products/entities/product-variant.entity';
 import { Category } from '../categories/entities/category.entity';
 import { SearchLog } from './entities/search-log.entity';
+import { escapeLike } from '../common/utils/escape-like';
 
 export interface SearchOptions {
   query: string;
@@ -167,7 +168,7 @@ export class SearchService implements OnModuleInit {
       );
     } else {
       // Single character fallback to ILIKE
-      qb.andWhere('p.name ILIKE :ilike', { ilike: `%${trimmed}%` });
+      qb.andWhere('p.name ILIKE :ilike', { ilike: `%${escapeLike(trimmed)}%` });
     }
 
     // ─── Filters ──────────────────────────────────────────────
@@ -285,7 +286,7 @@ export class SearchService implements OnModuleInit {
 
     const trimmed = query.trim();
     const tsQuery = this.prepareSearchQuery(trimmed);
-    const ilikeTerm = `%${trimmed}%`;
+    const ilikeTerm = `%${escapeLike(trimmed)}%`;
 
     // 1. Product search using stored search_vector
     const productQb = this.productRepo
@@ -317,11 +318,13 @@ export class SearchService implements OnModuleInit {
 
     const [products, productCount] = await productQb.getManyAndCount();
 
-    // 2. Variant search
+    // 2. Variant search — only variants of listed products (ACR-022: the
+    // inner join drops soft-deleted products; non-ACTIVE ones are filtered)
     const variantQb = this.variantRepo
       .createQueryBuilder('v')
-      .leftJoinAndSelect('v.product', 'product')
-      .where('v.is_active = true');
+      .innerJoinAndSelect('v.product', 'product')
+      .where('v.is_active = true')
+      .andWhere('product.status = :productStatus', { productStatus: 'ACTIVE' });
 
     if (trimmed.length >= 3) {
       const variantTs = trimmed.split(/\s+/).map(w => `${w}:*`).join(' & ');
@@ -423,7 +426,7 @@ export class SearchService implements OnModuleInit {
         { tsQuery },
       );
     } else if (params.query) {
-      qb.andWhere('p.name ILIKE :ilike', { ilike: `%${params.query.trim()}%` });
+      qb.andWhere('p.name ILIKE :ilike', { ilike: `%${escapeLike(params.query.trim())}%` });
     }
 
     // Filters
@@ -489,11 +492,13 @@ export class SearchService implements OnModuleInit {
     const trimmed = query.trim().toLowerCase();
 
     try {
-      // Try trigram similarity first (needs pg_trgm extension)
+      // Try trigram similarity first (needs pg_trgm extension). Raw SQL skips
+      // TypeORM's soft-delete filter, so deleted_at is checked here (ACR-022).
       const results = await this.dataSource.query(
         `SELECT DISTINCT name, similarity(LOWER(name), $1) AS sim
          FROM products
          WHERE status = 'ACTIVE'
+           AND deleted_at IS NULL
            AND similarity(LOWER(name), $1) > 0.1
          ORDER BY sim DESC
          LIMIT $2`,
@@ -512,7 +517,7 @@ export class SearchService implements OnModuleInit {
       .createQueryBuilder('p')
       .select('DISTINCT p.name', 'name')
       .where('p.status = :status', { status: 'ACTIVE' })
-      .andWhere('p.name ILIKE :prefix', { prefix: `${trimmed}%` })
+      .andWhere('p.name ILIKE :prefix', { prefix: `${escapeLike(trimmed)}%` })
       .limit(limit)
       .getRawMany();
 
@@ -601,12 +606,15 @@ export class SearchService implements OnModuleInit {
     options: SearchOptions,
   ): Promise<any> {
     try {
+      // Raw SQL skips TypeORM's soft-delete filter: every facet query checks
+      // p.deleted_at itself (ACR-022), like the product list does.
       // Get available categories in results
       const categories = await this.dataSource.query(
         `SELECT DISTINCT c.id, c.name, COUNT(p.id)::int as count
          FROM products p
          JOIN categories c ON p.category_id = c.id
          WHERE p.status = 'ACTIVE'
+           AND p.deleted_at IS NULL
            AND p.search_vector @@ to_tsquery('english', $1)
          GROUP BY c.id, c.name
          ORDER BY count DESC
@@ -620,6 +628,7 @@ export class SearchService implements OnModuleInit {
          FROM products p
          JOIN brands b ON p.brand_id = b.id
          WHERE p.status = 'ACTIVE'
+           AND p.deleted_at IS NULL
            AND p.search_vector @@ to_tsquery('english', $1)
          GROUP BY b.id, b.name
          ORDER BY count DESC
@@ -633,6 +642,7 @@ export class SearchService implements OnModuleInit {
          FROM product_tags pt
          JOIN products p ON pt.product_id = p.id
          WHERE p.status = 'ACTIVE'
+           AND p.deleted_at IS NULL
            AND p.search_vector @@ to_tsquery('english', $1)
          GROUP BY pt.tag
          ORDER BY count DESC`,
@@ -645,6 +655,7 @@ export class SearchService implements OnModuleInit {
          FROM products p
          JOIN product_variants pv ON pv.product_id = p.id
          WHERE p.status = 'ACTIVE'
+           AND p.deleted_at IS NULL
            AND p.search_vector @@ to_tsquery('english', $1)`,
         [tsQuery],
       );

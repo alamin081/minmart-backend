@@ -14,6 +14,7 @@ import { StorageService } from '../storage/storage.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { CategoryProductsQueryDto } from './dto/category-products-query.dto';
+import { escapeLike } from '../common/utils/escape-like';
 
 @Injectable()
 export class CategoriesService {
@@ -289,7 +290,7 @@ export class CategoriesService {
       .andWhere('product.status = :status', { status: 'ACTIVE' });
 
     if (search) {
-      query.andWhere('product.name ILIKE :search', { search: `%${search}%` });
+      query.andWhere('product.name ILIKE :search', { search: `%${escapeLike(search)}%` });
     }
 
     query.skip((page - 1) * limit).take(limit);
