@@ -21,6 +21,7 @@ import { formatUnitWithAutoConversion, compareQuantities } from '../common/utils
 import { hasDiscount, calculateDiscountPercent } from '../common/helpers/pricing.helper';
 import { isStaffRole } from '../common/helpers/ownership.helper';
 import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
+import { escapeLike } from '../common/utils/escape-like';
 
 @Injectable()
 export class ProductsService {
@@ -199,7 +200,7 @@ export class ProductsService {
     if (search) {
       qb.andWhere(
         '(product.name ILIKE :search OR product.description ILIKE :search)',
-        { search: `%${search}%` },
+        { search: `%${escapeLike(search)}%` },
       );
     }
 
