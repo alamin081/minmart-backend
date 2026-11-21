@@ -17,6 +17,7 @@ import { UpdateCollectionDto } from './dto/update-collection.dto';
 import { CollectionRules } from './interfaces/collection-rules.interface';
 import { StorageService } from '../storage/storage.service';
 import { RedisCacheService } from '../redis/redis-cache.service';
+import { DistributedLockService } from '../redis/distributed-lock.service';
 import { CACHE_KEYS, CACHE_TTLS } from '../redis/cache-keys';
 import { CACHE_EVENTS } from '../common/events/cache-events';
 import { stripStaffOnlyFields } from '../common/serialization/staff-only-fields';
@@ -36,6 +37,7 @@ export class CollectionsService {
     private readonly eventEmitter: EventEmitter2,
     private readonly storageService: StorageService,
     @Optional() private readonly cache?: RedisCacheService,
+    @Optional() private readonly distributedLock?: DistributedLockService,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -667,30 +669,38 @@ export class CollectionsService {
    */
   @Cron(CronExpression.EVERY_HOUR)
   async refreshAllAutoCollections(): Promise<void> {
-    this.logger.log('⏰ Cron: Refreshing all auto collections...');
-    const startTime = Date.now();
+    const run = async () => {
+      this.logger.log('⏰ Cron: Refreshing all auto collections...');
+      const startTime = Date.now();
 
-    const autoCollections = await this.collectionRepo.find({
-      where: { type: 'auto', is_active: true },
-    });
+      const autoCollections = await this.collectionRepo.find({
+        where: { type: 'auto', is_active: true },
+      });
 
-    let refreshed = 0;
-    let errors = 0;
+      let refreshed = 0;
+      let errors = 0;
 
-    for (const collection of autoCollections) {
-      try {
-        await this.refreshCollection(collection.id);
-        refreshed++;
-      } catch (error) {
-        errors++;
-        this.logger.error(`Failed to refresh "${collection.name}": ${error.message}`);
+      for (const collection of autoCollections) {
+        try {
+          await this.refreshCollection(collection.id);
+          refreshed++;
+        } catch (error) {
+          errors++;
+          this.logger.error(`Failed to refresh "${collection.name}": ${error.message}`);
+        }
       }
-    }
 
-    const elapsed = Date.now() - startTime;
-    this.logger.log(
-      `⏰ Cron complete: ${refreshed}/${autoCollections.length} refreshed, ${errors} errors (${elapsed}ms)`,
-    );
+      const elapsed = Date.now() - startTime;
+      this.logger.log(
+        `⏰ Cron complete: ${refreshed}/${autoCollections.length} refreshed, ${errors} errors (${elapsed}ms)`,
+      );
+    };
+
+    if (this.distributedLock) {
+      await this.distributedLock.withLock('cron:auto-collections-refresh', 10 * 60_000, run);
+      return;
+    }
+    await run();
   }
 
   // ═══════════════════════════════════════════════════════════════

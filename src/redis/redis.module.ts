@@ -5,6 +5,8 @@ import { createRedisCacheClient, createRedisClient } from './redis.client';
 import { RedisService } from './redis.service';
 import { RedisCacheService } from './redis-cache.service';
 import { CacheInvalidationService } from './cache-invalidation.service';
+import { DistributedLockService } from './distributed-lock.service';
+import { IdempotencyService } from '../common/idempotency/idempotency.service';
 
 /**
  * Shared Redis infrastructure (Global):
@@ -34,7 +36,16 @@ import { CacheInvalidationService } from './cache-invalidation.service';
     RedisService,
     RedisCacheService,
     CacheInvalidationService,
+    DistributedLockService,
+    IdempotencyService,
   ],
-  exports: [RedisService, REDIS_CLIENT, RedisCacheService, REDIS_CACHE_CLIENT],
+  exports: [
+    RedisService,
+    REDIS_CLIENT,
+    RedisCacheService,
+    REDIS_CACHE_CLIENT,
+    DistributedLockService,
+    IdempotencyService,
+  ],
 })
 export class RedisModule {}
