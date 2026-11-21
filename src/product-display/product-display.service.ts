@@ -4,11 +4,16 @@ import {
   BadRequestException,
   ConflictException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { validateCustomFieldValue } from './validators/is-valid-custom-field-value.validator';
 import { FieldDataType } from './enums/field-data-type.enum';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { RedisCacheService } from '../redis/redis-cache.service';
+import { CACHE_KEYS, CACHE_TTLS } from '../redis/cache-keys';
+import { CACHE_EVENTS } from '../common/events/cache-events';
 
 // Entities
 import { FieldDefinition } from './entities/field-definition.entity';
@@ -52,6 +57,8 @@ export class ProductDisplayService {
     private readonly relatedRepo: Repository<ProductRelatedProduct>,
     @InjectRepository(Product)
     private readonly productRepo: Repository<Product>,
+    @Optional() private readonly cache?: RedisCacheService,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -62,7 +69,14 @@ export class ProductDisplayService {
    * Get all field definitions, optionally filtered by product_type applicability.
    */
   async getFieldDefinitions(productType?: string) {
-    const all = await this.fieldDefRepo.find({ order: { id: 'ASC' } });
+    const loadAll = () => this.fieldDefRepo.find({ order: { id: 'ASC' } });
+    const all = this.cache
+      ? await this.cache.getOrSet(
+          CACHE_KEYS.productDisplayFields(),
+          CACHE_TTLS.PRODUCT_DISPLAY_FIELDS,
+          loadAll,
+        )
+      : await loadAll();
 
     if (!productType) return all;
 
@@ -79,7 +93,13 @@ export class ProductDisplayService {
   // ═══════════════════════════════════════════════════════════════
 
   async getTemplates() {
-    return this.templateRepo.find({ order: { id: 'ASC' } });
+    const load = () => this.templateRepo.find({ order: { id: 'ASC' } });
+    if (!this.cache) return load();
+    return this.cache.getOrSet(
+      CACHE_KEYS.productDisplayTemplates(),
+      CACHE_TTLS.PRODUCT_DISPLAY_TEMPLATES,
+      load,
+    );
   }
 
   async getTemplateById(id: number) {
@@ -94,13 +114,17 @@ export class ProductDisplayService {
       throw new ConflictException(`Template for product_type "${dto.product_type}" already exists`);
     }
     const template = this.templateRepo.create(dto);
-    return this.templateRepo.save(template);
+    const saved = await this.templateRepo.save(template);
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_DISPLAY_UPDATED, { scope: 'all' });
+    return saved;
   }
 
   async updateTemplate(id: number, dto: UpdateTemplateDto) {
     const template = await this.getTemplateById(id);
     Object.assign(template, dto);
-    return this.templateRepo.save(template);
+    const saved = await this.templateRepo.save(template);
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_DISPLAY_UPDATED, { scope: 'all' });
+    return saved;
   }
 
   async deleteTemplate(id: number) {
@@ -120,6 +144,7 @@ export class ProductDisplayService {
     }
 
     await this.templateRepo.remove(template);
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_DISPLAY_UPDATED, { scope: 'all' });
     return { message: `Template "${template.name}" deleted` };
   }
 
@@ -139,54 +164,79 @@ export class ProductDisplayService {
    *              undefined → resolve only fields listed in layout sections (public perf)
    */
   async resolveDisplay(productId: number, mode?: string) {
-    const product = await this.productRepo.findOne({
-      where: { id: productId },
-      relations: ['category', 'brand', 'tags', 'variants', 'variants.attribute_values', 'variants.attribute_values.attribute_value', 'images'],
-    });
+    const isAdminPreview = mode === 'admin';
+    const load = async () => {
+      const [product, override, customAttrs] = await Promise.all([
+        this.productRepo.findOne({
+          where: { id: productId },
+          relations: ['category', 'brand', 'tags', 'variants', 'variants.attribute_values', 'variants.attribute_values.attribute_value', 'images'],
+        }),
+        this.displayConfigRepo.findOne({
+          where: { product_id: productId },
+        }),
+        this.customAttrRepo.find({ where: { product_id: productId } }),
+      ]);
 
-    if (!product) throw new NotFoundException('Product not found');
+      if (!product) throw new NotFoundException('Product not found');
 
-    const override = await this.displayConfigRepo.findOne({
-      where: { product_id: productId },
-    });
-
-    // Level 1: Fully custom override
-    if (override?.is_custom) {
-      const customAttrs = await this.customAttrRepo.find({ where: { product_id: productId } });
-      return this.buildRenderPayload(
-        product,
-        override.layout_config || { sections: [] },
-        override.card_config || {},
-        customAttrs,
-        mode,
-      );
-    }
-
-    // Level 2 & 3: Template resolution
-    const normalizedType = normalizeProductType(product.product_type);
-    let template = await this.templateRepo.findOne({ where: { product_type: normalizedType, is_active: true } });
-
-    // Fall through to GLOBAL_DEFAULT_TEMPLATE if no template matches
-    if (!template) {
-      template = await this.templateRepo.findOne({ where: { product_type: 'default' } });
-      if (normalizedType !== 'default') {
-        this.logger.warn(`No template for product_type "${product.product_type}" (normalized: "${normalizedType}"), using default`);
+      // Level 1: Fully custom override
+      if (override?.is_custom) {
+        return this.buildRenderPayload(
+          product,
+          override.layout_config || { sections: [] },
+          override.card_config || {},
+          customAttrs,
+          mode,
+        );
       }
-    }
 
-    // Should never happen if seed ran, but safety net
-    if (!template) {
-      this.logger.error('GLOBAL_DEFAULT_TEMPLATE missing! Check migration seed.');
-      return this.buildRenderPayload(product, { sections: [] }, {}, [], mode);
-    }
+      // Level 2 & 3: Template resolution (uses cached templates list when available)
+      const normalizedType = normalizeProductType(product.product_type);
+      let template: ProductTypeTemplate | null = null;
 
-    // Merge: override layout_config takes precedence over template
-    const layout_config = override?.layout_config ?? template.layout_config;
-    const card_config = { ...template.card_config, ...(override?.card_config ?? {}) };
+      if (this.cache && typeof this.templateRepo.find === 'function') {
+        const templates = await this.getTemplates();
+        template = templates.find((t) => t.product_type === normalizedType && t.is_active) ?? null;
+        if (!template) {
+          template = templates.find((t) => t.product_type === 'default') ?? null;
+          if (normalizedType !== 'default') {
+            this.logger.warn(`No template for product_type "${product.product_type}" (normalized: "${normalizedType}"), using default`);
+          }
+        }
+      } else {
+        template = await this.templateRepo.findOne({
+          where: { product_type: normalizedType, is_active: true },
+        });
+        if (!template) {
+          template = await this.templateRepo.findOne({
+            where: { product_type: 'default' },
+          });
+          if (normalizedType !== 'default') {
+            this.logger.warn(`No template for product_type "${product.product_type}" (normalized: "${normalizedType}"), using default`);
+          }
+        }
+      }
 
-    const customAttrs = await this.customAttrRepo.find({ where: { product_id: productId } });
+      // Should never happen if seed ran, but safety net
+      if (!template) {
+        this.logger.error('GLOBAL_DEFAULT_TEMPLATE missing! Check migration seed.');
+        return this.buildRenderPayload(product, { sections: [] }, {}, [], mode);
+      }
 
-    return this.buildRenderPayload(product, layout_config, card_config, customAttrs, mode);
+      // Merge: override layout_config takes precedence over template
+      const layout_config = override?.layout_config ?? template.layout_config;
+      const card_config = { ...template.card_config, ...(override?.card_config ?? {}) };
+
+      return this.buildRenderPayload(product, layout_config, card_config, customAttrs, mode);
+    };
+
+    if (!this.cache) return load();
+    return this.cache.getOrSet(
+      CACHE_KEYS.productDisplayResolved(productId),
+      CACHE_TTLS.PRODUCT_DISPLAY_RESOLVED,
+      load,
+      { bypass: isAdminPreview },
+    );
   }
 
   /**
@@ -209,8 +259,8 @@ export class ProductDisplayService {
     const defaultVariant = product.variants?.[0];
     const customAttrMap = new Map(customAttrs.map((ca) => [ca.field_key, ca]));
 
-    // Load field definitions for label lookup (used for hide_field_label detection)
-    const fieldDefs = await this.fieldDefRepo.find();
+    // Load field definitions for label lookup (reuses cached field definitions)
+    const fieldDefs = await this.getFieldDefinitions();
     const fieldDefMap = new Map(fieldDefs.map((fd) => [fd.field_key, fd]));
 
     // ─── Derive visible field keys from layout sections ───────────────
@@ -438,7 +488,9 @@ export class ProductDisplayService {
     if (config) {
       // Update existing
       Object.assign(config, dto);
-      return this.displayConfigRepo.save(config);
+      const saved = await this.displayConfigRepo.save(config);
+      this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_DISPLAY_UPDATED, { productId, scope: 'product' });
+      return saved;
     }
 
     // Create new
@@ -446,7 +498,9 @@ export class ProductDisplayService {
       product_id: productId,
       ...dto,
     });
-    return this.displayConfigRepo.save(config);
+    const saved = await this.displayConfigRepo.save(config);
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_DISPLAY_UPDATED, { productId, scope: 'product' });
+    return saved;
   }
 
   async resetDisplayConfig(productId: number) {
@@ -455,6 +509,7 @@ export class ProductDisplayService {
       return { message: 'No override exists — product already uses template defaults' };
     }
     await this.displayConfigRepo.remove(config);
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_DISPLAY_UPDATED, { productId, scope: 'product' });
     return { message: 'Display config reset to template defaults' };
   }
 
@@ -488,7 +543,9 @@ export class ProductDisplayService {
     layoutConfig.sections = sections;
     config.layout_config = layoutConfig;
 
-    return this.displayConfigRepo.save(config);
+    const saved = await this.displayConfigRepo.save(config);
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_DISPLAY_UPDATED, { productId, scope: 'product' });
+    return saved;
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -519,7 +576,9 @@ export class ProductDisplayService {
       product_id: productId,
       ...dto,
     });
-    return this.customAttrRepo.save(attr);
+    const saved = await this.customAttrRepo.save(attr);
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_DISPLAY_UPDATED, { productId, scope: 'product' });
+    return saved;
   }
 
   async updateCustomAttribute(productId: number, fieldId: number, dto: UpdateCustomAttributeDto) {
@@ -537,7 +596,9 @@ export class ProductDisplayService {
     }
 
     Object.assign(attr, dto);
-    return this.customAttrRepo.save(attr);
+    const saved = await this.customAttrRepo.save(attr);
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_DISPLAY_UPDATED, { productId, scope: 'product' });
+    return saved;
   }
 
   async deleteCustomAttribute(productId: number, fieldId: number) {
@@ -547,6 +608,7 @@ export class ProductDisplayService {
     if (!attr) throw new NotFoundException('Custom attribute not found');
 
     await this.customAttrRepo.remove(attr);
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_DISPLAY_UPDATED, { productId, scope: 'product' });
     return { message: `Custom attribute "${attr.label}" removed` };
   }
 

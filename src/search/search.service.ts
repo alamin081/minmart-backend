@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { Product } from '../products/entities/product.entity';
@@ -6,6 +6,8 @@ import { ProductVariant } from '../products/entities/product-variant.entity';
 import { Category } from '../categories/entities/category.entity';
 import { SearchLog } from './entities/search-log.entity';
 import { escapeLike } from '../common/utils/escape-like';
+import { RedisCacheService } from '../redis/redis-cache.service';
+import { CACHE_KEYS, CACHE_TTLS } from '../redis/cache-keys';
 
 export interface SearchOptions {
   query: string;
@@ -36,6 +38,7 @@ export class SearchService implements OnModuleInit {
     @InjectRepository(SearchLog)
     private readonly searchLogRepo: Repository<SearchLog>,
     private readonly dataSource: DataSource,
+    @Optional() private readonly cache?: RedisCacheService,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -491,37 +494,46 @@ export class SearchService implements OnModuleInit {
 
     const trimmed = query.trim().toLowerCase();
 
-    try {
-      // Try trigram similarity first (needs pg_trgm extension). Raw SQL skips
-      // TypeORM's soft-delete filter, so deleted_at is checked here (ACR-022).
-      const results = await this.dataSource.query(
-        `SELECT DISTINCT name, similarity(LOWER(name), $1) AS sim
-         FROM products
-         WHERE status = 'ACTIVE'
-           AND deleted_at IS NULL
-           AND similarity(LOWER(name), $1) > 0.1
-         ORDER BY sim DESC
-         LIMIT $2`,
-        [trimmed, limit],
-      );
+    const load = async (): Promise<string[]> => {
+      try {
+        // Try trigram similarity first (needs pg_trgm extension). Raw SQL skips
+        // TypeORM's soft-delete filter, so deleted_at is checked here (ACR-022).
+        const results = await this.dataSource.query(
+          `SELECT DISTINCT name, similarity(LOWER(name), $1) AS sim
+           FROM products
+           WHERE status = 'ACTIVE'
+             AND deleted_at IS NULL
+             AND similarity(LOWER(name), $1) > 0.1
+           ORDER BY sim DESC
+           LIMIT $2`,
+          [trimmed, limit],
+        );
 
-      if (results.length > 0) {
-        return results.map((r: any) => r.name);
+        if (results.length > 0) {
+          return results.map((r: any) => r.name);
+        }
+      } catch {
+        // pg_trgm not available, fall back to prefix match
       }
-    } catch {
-      // pg_trgm not available, fall back to prefix match
-    }
 
-    // Fallback: prefix match with ILIKE
-    const results = await this.productRepo
-      .createQueryBuilder('p')
-      .select('DISTINCT p.name', 'name')
-      .where('p.status = :status', { status: 'ACTIVE' })
-      .andWhere('p.name ILIKE :prefix', { prefix: `${escapeLike(trimmed)}%` })
-      .limit(limit)
-      .getRawMany();
+      // Fallback: prefix match with ILIKE
+      const results = await this.productRepo
+        .createQueryBuilder('p')
+        .select('DISTINCT p.name', 'name')
+        .where('p.status = :status', { status: 'ACTIVE' })
+        .andWhere('p.name ILIKE :prefix', { prefix: `${escapeLike(trimmed)}%` })
+        .limit(limit)
+        .getRawMany();
 
-    return results.map((r: any) => r.name);
+      return results.map((r: any) => r.name);
+    };
+
+    if (!this.cache) return load();
+    return this.cache.getOrSet(
+      CACHE_KEYS.searchSuggestions(trimmed, limit),
+      CACHE_TTLS.SEARCH_SUGGESTIONS,
+      load,
+    );
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -532,20 +544,29 @@ export class SearchService implements OnModuleInit {
    * Get popular searches (top N queries by frequency)
    */
   async getPopularSearches(limit = 10, days = 30): Promise<any[]> {
-    const since = new Date();
-    since.setDate(since.getDate() - days);
+    const load = () => {
+      const since = new Date();
+      since.setDate(since.getDate() - days);
 
-    return this.searchLogRepo
-      .createQueryBuilder('sl')
-      .select('sl.normalized_query', 'query')
-      .addSelect('COUNT(*)::int', 'count')
-      .addSelect('AVG(sl.result_count)::int', 'avg_results')
-      .where('sl.created_at >= :since', { since })
-      .andWhere('sl.result_count > 0')
-      .groupBy('sl.normalized_query')
-      .orderBy('count', 'DESC')
-      .limit(limit)
-      .getRawMany();
+      return this.searchLogRepo
+        .createQueryBuilder('sl')
+        .select('sl.normalized_query', 'query')
+        .addSelect('COUNT(*)::int', 'count')
+        .addSelect('AVG(sl.result_count)::int', 'avg_results')
+        .where('sl.created_at >= :since', { since })
+        .andWhere('sl.result_count > 0')
+        .groupBy('sl.normalized_query')
+        .orderBy('count', 'DESC')
+        .limit(limit)
+        .getRawMany();
+    };
+
+    if (!this.cache) return load();
+    return this.cache.getOrSet(
+      CACHE_KEYS.searchPopular(limit, days),
+      CACHE_TTLS.SEARCH_POPULAR,
+      load,
+    );
   }
 
   /**

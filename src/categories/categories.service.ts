@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, IsNull, DataSource, In, Like } from 'typeorm';
@@ -15,6 +16,9 @@ import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { CategoryProductsQueryDto } from './dto/category-products-query.dto';
 import { escapeLike } from '../common/utils/escape-like';
+import { RedisCacheService } from '../redis/redis-cache.service';
+import { CACHE_KEYS, CACHE_TTLS } from '../redis/cache-keys';
+import { CACHE_EVENTS } from '../common/events/cache-events';
 
 @Injectable()
 export class CategoriesService {
@@ -30,6 +34,7 @@ export class CategoriesService {
     private readonly storageService: StorageService,
     private readonly dataSource: DataSource,
     private readonly eventEmitter: EventEmitter2,
+    @Optional() private readonly cache?: RedisCacheService,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -84,6 +89,7 @@ export class CategoriesService {
 
     const saved = await this.categoryRepository.save(category);
     const savedCategory = Array.isArray(saved) ? saved[0] : saved;
+    this.eventEmitter.emit(CACHE_EVENTS.CATEGORY_CREATED, { categoryId: savedCategory.id });
     this.logger.log(`Category "${dto.name}" created at level ${level}, path: ${path}`);
     return this.findOneById(savedCategory.id);
   }
@@ -121,7 +127,9 @@ export class CategoriesService {
 
     // If parent or slug changes, need transaction for path cascading
     if (parentChanging || slugChanging) {
-      return this.moveCategory(id, dto, newSlug, newParentId);
+      const moved = await this.moveCategory(id, dto, newSlug, newParentId);
+      this.eventEmitter.emit(CACHE_EVENTS.CATEGORY_UPDATED, { categoryId: id });
+      return moved;
     }
 
     // Simple update — no path recalculation needed
@@ -132,6 +140,7 @@ export class CategoriesService {
     if (dto.is_active === false) {
       this.eventEmitter.emit('category.deactivated', { categoryId: id });
     }
+    this.eventEmitter.emit(CACHE_EVENTS.CATEGORY_UPDATED, { categoryId: id });
 
     return this.findOneById(id);
   }
@@ -152,24 +161,33 @@ export class CategoriesService {
    * Optionally includes product counts per category.
    */
   async getTree(includeProductCount?: boolean): Promise<any[]> {
-    // Use QueryBuilder to ensure parent_id FK is available on each entity
-    const all = await this.categoryRepository
-      .createQueryBuilder('cat')
-      .leftJoinAndSelect('cat.images', 'images')
-      .where('cat.is_active = :active', { active: true })
-      .orderBy('cat.sort_order', 'ASC')
-      .addOrderBy('cat.name', 'ASC')
-      .getMany();
+    const load = async () => {
+      // Use QueryBuilder to ensure parent_id FK is available on each entity
+      const all = await this.categoryRepository
+        .createQueryBuilder('cat')
+        .leftJoinAndSelect('cat.images', 'images')
+        .where('cat.is_active = :active', { active: true })
+        .orderBy('cat.sort_order', 'ASC')
+        .addOrderBy('cat.name', 'ASC')
+        .getMany();
 
-    // QueryBuilder getMany() exposes FK columns (parent_id) on the raw entity
-    const tree = this.buildTree(all);
+      // QueryBuilder getMany() exposes FK columns (parent_id) on the raw entity
+      const tree = this.buildTree(all);
 
-    if (includeProductCount) {
-      const countMap = await this.getProductCountMap();
-      this.applyProductCounts(tree, countMap);
-    }
+      if (includeProductCount) {
+        const countMap = await this.getProductCountMap();
+        this.applyProductCounts(tree, countMap);
+      }
 
-    return tree;
+      return tree;
+    };
+
+    if (!this.cache) return load();
+    return this.cache.getOrSet(
+      CACHE_KEYS.categoriesTree(Boolean(includeProductCount)),
+      CACHE_TTLS.CATEGORIES_TREE,
+      load,
+    );
   }
 
   /**

@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, DeepPartial } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -22,6 +22,10 @@ import { hasDiscount, calculateDiscountPercent } from '../common/helpers/pricing
 import { isStaffRole } from '../common/helpers/ownership.helper';
 import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
 import { escapeLike } from '../common/utils/escape-like';
+import { stripStaffOnlyFields } from '../common/serialization/staff-only-fields';
+import { RedisCacheService } from '../redis/redis-cache.service';
+import { CACHE_KEYS, CACHE_TTLS } from '../redis/cache-keys';
+import { CACHE_EVENTS } from '../common/events/cache-events';
 
 @Injectable()
 export class ProductsService {
@@ -42,6 +46,7 @@ export class ProductsService {
     private readonly tagRepository: Repository<ProductTag>,
     private readonly dataSource: DataSource,
     private readonly eventEmitter: EventEmitter2,
+    @Optional() private readonly cache?: RedisCacheService,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -147,6 +152,7 @@ export class ProductsService {
       this.logger.log(`Product "${dto.name}" created with ${dto.variants?.length || 0} variants`);
 
       await queryRunner.commitTransaction();
+      this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_CREATED, { productId: savedProduct.id });
       return this.findOne(savedProduct.id);
     } catch (error) {
       await queryRunner.rollbackTransaction();
@@ -303,15 +309,27 @@ export class ProductsService {
 
   /**
    * GET /products/:id on behalf of the caller (T0, audit E6). Staff see
-   * any product that is not deleted; everyone else only ACTIVE ones, and
-   * the same 404 as for a missing id otherwise.
+   * any product that is not deleted (and always bypass public cache);
+   * everyone else gets ACTIVE products from the shared public Redis cache
+   * (with staff-only fields stripped before caching) or 404 otherwise.
    */
   async findOneForViewer(id: number, viewer?: JwtPayload): Promise<any> {
-    const product = await this.findOne(id);
-    if (!isStaffRole(viewer?.role) && product.status !== 'ACTIVE') {
-      throw new NotFoundException('Product not found');
-    }
-    return product;
+    const staff = isStaffRole(viewer?.role);
+    const load = async () => {
+      const product = await this.findOne(id);
+      if (!staff && product.status !== 'ACTIVE') {
+        throw new NotFoundException('Product not found');
+      }
+      return staff ? product : stripStaffOnlyFields(product);
+    };
+
+    if (!this.cache) return load();
+    return this.cache.getOrSet(
+      CACHE_KEYS.productDetail(id),
+      CACHE_TTLS.PRODUCT_DETAIL,
+      load,
+      { bypass: staff },
+    );
   }
 
   async update(id: number, dto: UpdateProductDto): Promise<any> {
@@ -379,6 +397,7 @@ export class ProductsService {
       await this.syncVariants(product, dto.variants);
     }
 
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_UPDATED, { productId: id });
     return this.findOne(id);
   }
 
@@ -528,6 +547,7 @@ export class ProductsService {
     if (result.affected === 0) {
       throw new NotFoundException('Product not found');
     }
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_DELETED, { productId: id });
   }
 
   // Restore soft-deleted product
@@ -536,7 +556,7 @@ export class ProductsService {
     if (result.affected === 0) {
       throw new NotFoundException('Product not found');
     }
-    this.eventEmitter.emit('product.restored', { productId: id });
+    this.eventEmitter?.emit('product.restored', { productId: id });
     return this.findOne(id);
   }
 
@@ -546,6 +566,7 @@ export class ProductsService {
       average_rating: avgRating,
       total_reviews: totalReviews,
     });
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_UPDATED, { productId });
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -608,6 +629,7 @@ export class ProductsService {
       }
     }
 
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_UPDATED, { productId });
     return this.findOne(productId);
   }
 
@@ -641,6 +663,7 @@ export class ProductsService {
     Object.assign(variant, dto);
     await this.variantRepository.save(variant);
 
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_UPDATED, { productId });
     return this.findOne(productId);
   }
 
@@ -660,6 +683,7 @@ export class ProductsService {
       // Soft-deactivate: variant is referenced in orders/purchases/stock
       variant.is_active = false;
       await this.variantRepository.save(variant);
+      this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_UPDATED, { productId });
       this.logger.log(
         `Variant id=${variantId} (SKU: ${variant.sku}) deactivated — has order/purchase history`,
       );
@@ -668,6 +692,7 @@ export class ProductsService {
 
     // No history — safe to permanently delete
     await this.variantRepository.remove(variant);
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_UPDATED, { productId });
     this.logger.log(
       `Variant id=${variantId} (SKU: ${variant.sku}) hard-deleted — no history`,
     );
@@ -908,6 +933,7 @@ export class ProductsService {
       newTags.push(saved);
     }
 
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_UPDATED, { productId });
     this.logger.log(`Added ${newTags.length} tags to product ${productId}`);
     return this.tagRepository.find({ where: { product: { id: productId } } });
   }
@@ -926,6 +952,7 @@ export class ProductsService {
     }
 
     await this.tagRepository.delete(existing.id);
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_UPDATED, { productId });
     this.logger.log(`Removed tag "${tag}" from product ${productId}`);
   }
 
@@ -951,6 +978,7 @@ export class ProductsService {
     );
 
     const saved = await this.tagRepository.save(newTags);
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_UPDATED, { productId });
     this.logger.log(`Replaced tags on product ${productId}: [${normalizedTags.join(', ')}]`);
     return saved;
   }
@@ -959,15 +987,17 @@ export class ProductsService {
    * Get all unique tags across all products
    */
   async getAllUniqueTags(): Promise<{ tag: string; count: number }[]> {
-    const result = await this.tagRepository
-      .createQueryBuilder('pt')
-      .select('pt.tag', 'tag')
-      .addSelect('COUNT(*)::int', 'count')
-      .groupBy('pt.tag')
-      .orderBy('count', 'DESC')
-      .getRawMany();
+    const load = () =>
+      this.tagRepository
+        .createQueryBuilder('pt')
+        .select('pt.tag', 'tag')
+        .addSelect('COUNT(*)::int', 'count')
+        .groupBy('pt.tag')
+        .orderBy('count', 'DESC')
+        .getRawMany();
 
-    return result;
+    if (!this.cache) return load();
+    return this.cache.getOrSet(CACHE_KEYS.productUniqueTags(), CACHE_TTLS.TAGS, load);
   }
 
   /**

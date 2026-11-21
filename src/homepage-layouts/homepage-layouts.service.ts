@@ -3,12 +3,17 @@ import {
   NotFoundException,
   BadRequestException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, IsNull } from 'typeorm';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { HomepageLayoutConfig, LayoutType } from './entities/homepage-layout-config.entity';
 import { PromoBanner, PlacementZone } from '../promo-banners/entities/promo-banner.entity';
 import { UpdateLayoutConfigDto } from './dto/update-layout-config.dto';
+import { RedisCacheService } from '../redis/redis-cache.service';
+import { CACHE_KEYS, CACHE_TTLS } from '../redis/cache-keys';
+import { CACHE_EVENTS } from '../common/events/cache-events';
 
 @Injectable()
 export class HomepageLayoutsService {
@@ -20,16 +25,28 @@ export class HomepageLayoutsService {
 
     @InjectRepository(PromoBanner)
     private readonly bannerRepo: Repository<PromoBanner>,
+
+    @Optional() private readonly cache?: RedisCacheService,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   /**
    * Public: Retrieve all active homepage layout configurations.
+   * Shared cache across Customer Web and Mobile apps.
    */
   async findPublicActive(): Promise<HomepageLayoutConfig[]> {
-    return this.configRepo.find({
-      where: { is_active: true },
-      order: { placement_zone: 'ASC' },
-    });
+    const load = () =>
+      this.configRepo.find({
+        where: { is_active: true },
+        order: { placement_zone: 'ASC' },
+      });
+
+    if (!this.cache) return load();
+    return this.cache.getOrSet(
+      CACHE_KEYS.homepageLayouts(),
+      CACHE_TTLS.HOMEPAGE_LAYOUTS,
+      load,
+    );
   }
 
   /**
@@ -102,6 +119,7 @@ export class HomepageLayoutsService {
     config.updated_by = userId;
 
     const saved = await this.configRepo.save(config);
+    this.eventEmitter?.emit(CACHE_EVENTS.HOMEPAGE_LAYOUT_UPDATED, { layoutId: saved.id, zone: saved.placement_zone });
     this.logger.log(
       `Layout config for zone "${saved.placement_zone}" updated to "${saved.layout_type}" by user ${userId}`,
     );

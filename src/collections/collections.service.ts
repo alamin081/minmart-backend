@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
@@ -15,6 +16,10 @@ import { CreateCollectionDto } from './dto/create-collection.dto';
 import { UpdateCollectionDto } from './dto/update-collection.dto';
 import { CollectionRules } from './interfaces/collection-rules.interface';
 import { StorageService } from '../storage/storage.service';
+import { RedisCacheService } from '../redis/redis-cache.service';
+import { CACHE_KEYS, CACHE_TTLS } from '../redis/cache-keys';
+import { CACHE_EVENTS } from '../common/events/cache-events';
+import { stripStaffOnlyFields } from '../common/serialization/staff-only-fields';
 
 @Injectable()
 export class CollectionsService {
@@ -30,6 +35,7 @@ export class CollectionsService {
     private readonly dataSource: DataSource,
     private readonly eventEmitter: EventEmitter2,
     private readonly storageService: StorageService,
+    @Optional() private readonly cache?: RedisCacheService,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -66,6 +72,7 @@ export class CollectionsService {
       await this.refreshCollection(saved.id);
     }
 
+    this.eventEmitter?.emit(CACHE_EVENTS.COLLECTION_UPDATED, { collectionId: saved.id });
     return this.findOneById(saved.id);
   }
 
@@ -109,6 +116,7 @@ export class CollectionsService {
       await this.refreshCollection(id);
     }
 
+    this.eventEmitter?.emit(CACHE_EVENTS.COLLECTION_UPDATED, { collectionId: id });
     return this.findOneById(id);
   }
 
@@ -116,7 +124,8 @@ export class CollectionsService {
     const collection = await this.collectionRepo.findOne({ where: { id } });
     if (!collection) throw new NotFoundException(`Collection ${id} not found`);
     await this.collectionRepo.delete(id);
-    this.eventEmitter.emit('collection.deactivated', { collectionId: id });
+    this.eventEmitter?.emit('collection.deactivated', { collectionId: id });
+    this.eventEmitter?.emit(CACHE_EVENTS.COLLECTION_UPDATED, { collectionId: id });
     this.logger.log(`Collection "${collection.name}" deleted`);
   }
 
@@ -189,83 +198,101 @@ export class CollectionsService {
   }
 
   async findBySlug(slug: string): Promise<Collection> {
-    const isId = /^\d+$/.test(slug);
+    const load = async () => {
+      const isId = /^\d+$/.test(slug);
 
-    // First get the collection itself
-    const collection = await this.collectionRepo.findOne({
-      where: isId
-        ? { id: Number(slug), is_active: true }
-        : { slug, is_active: true },
-    });
-    if (!collection) throw new NotFoundException(`Collection "${slug}" not found`);
+      // First get the collection itself
+      const collection = await this.collectionRepo.findOne({
+        where: isId
+          ? { id: Number(slug), is_active: true }
+          : { slug, is_active: true },
+      });
+      if (!collection) throw new NotFoundException(`Collection "${slug}" not found`);
 
-    // Use QueryBuilder to properly load nested product relations
-    // (.find() with relations fails because CollectionProduct has eager:true on product)
-    const collectionProducts = await this.collectionProductRepo
-      .createQueryBuilder('cp')
-      .innerJoinAndSelect('cp.product', 'product')
-      .leftJoinAndSelect('product.images', 'images')
+      // Use QueryBuilder to properly load nested product relations
+      // (.find() with relations fails because CollectionProduct has eager:true on product)
+      const collectionProducts = await this.collectionProductRepo
+        .createQueryBuilder('cp')
+        .innerJoinAndSelect('cp.product', 'product')
+        .leftJoinAndSelect('product.images', 'images')
+        .leftJoinAndSelect('product.category', 'category')
+        .leftJoinAndSelect('product.inventory', 'inventory')
+        .leftJoinAndSelect('product.variants', 'variants')
+        .leftJoinAndSelect('product.tags', 'tags')
+        .where('cp.collection_id = :colId', { colId: collection.id })
+        .andWhere('product.status = :status', { status: 'ACTIVE' })
+        .orderBy('cp.display_order', 'ASC')
+        .getMany();
 
-      .leftJoinAndSelect('product.category', 'category')
-      .leftJoinAndSelect('product.inventory', 'inventory')
-      .leftJoinAndSelect('product.variants', 'variants')
-      .leftJoinAndSelect('product.tags', 'tags')
-      .where('cp.collection_id = :colId', { colId: collection.id })
-      .andWhere('product.status = :status', { status: 'ACTIVE' })
-      .orderBy('cp.display_order', 'ASC')
-      .getMany();
+      collection.collection_products = collectionProducts;
+      return stripStaffOnlyFields(collection) as Collection;
+    };
 
-    collection.collection_products = collectionProducts;
-    return collection;
+    if (!this.cache) return load();
+    return this.cache.getOrSet(
+      CACHE_KEYS.collectionBySlug(slug),
+      CACHE_TTLS.COLLECTION_DETAIL,
+      load,
+    );
   }
 
   /**
    * Get featured collections with limited products (for homepage).
-   * Uses QueryBuilder to ensure product images and variants are fully loaded.
+   * Shared cache across Customer Web and Mobile apps; parallelizes per-collection
+   * queries on cold miss to avoid sequential N+1 latency.
    */
   async getHomepageCollections(productLimit = 10): Promise<any[]> {
-    const collections = await this.collectionRepo.find({
-      where: { is_featured: true, is_active: true },
-      order: { display_order: 'ASC' },
-    });
-
-    const result: any[] = [];
-    for (const col of collections) {
-      // QueryBuilder to force-load all nested relations (eager:true on product causes issues with .find())
-      const products = await this.collectionProductRepo
-        .createQueryBuilder('cp')
-        .innerJoinAndSelect('cp.product', 'product')
-        .leftJoinAndSelect('product.images', 'images')
-  
-        .leftJoinAndSelect('product.category', 'category')
-        .leftJoinAndSelect('product.inventory', 'inventory')
-        .leftJoinAndSelect('product.variants', 'variants')
-        .where('cp.collection_id = :colId', { colId: col.id })
-        .andWhere('product.status = :status', { status: 'ACTIVE' })
-        .orderBy('cp.display_order', 'ASC')
-        .take(productLimit)
-        .getMany();
-
-      const totalCount = await this.collectionProductRepo
-        .createQueryBuilder('cp')
-        .innerJoin('cp.product', 'product')
-        .where('cp.collection_id = :colId', { colId: col.id })
-        .andWhere('product.status = :status', { status: 'ACTIVE' })
-        .getCount();
-
-      result.push({
-        id: col.id,
-        name: col.name,
-        slug: col.slug,
-        description: col.description,
-        type: col.type,
-        image_url: col.image_url,
-        products: products.map((cp) => cp.product),
-        total_products: totalCount,
+    const load = async () => {
+      const collections = await this.collectionRepo.find({
+        where: { is_featured: true, is_active: true },
+        order: { display_order: 'ASC' },
       });
-    }
 
-    return result;
+      const result = await Promise.all(
+        collections.map(async (col) => {
+          const [products, totalCount] = await Promise.all([
+            this.collectionProductRepo
+              .createQueryBuilder('cp')
+              .innerJoinAndSelect('cp.product', 'product')
+              .leftJoinAndSelect('product.images', 'images')
+              .leftJoinAndSelect('product.category', 'category')
+              .leftJoinAndSelect('product.inventory', 'inventory')
+              .leftJoinAndSelect('product.variants', 'variants')
+              .where('cp.collection_id = :colId', { colId: col.id })
+              .andWhere('product.status = :status', { status: 'ACTIVE' })
+              .orderBy('cp.display_order', 'ASC')
+              .take(productLimit)
+              .getMany(),
+            this.collectionProductRepo
+              .createQueryBuilder('cp')
+              .innerJoin('cp.product', 'product')
+              .where('cp.collection_id = :colId', { colId: col.id })
+              .andWhere('product.status = :status', { status: 'ACTIVE' })
+              .getCount(),
+          ]);
+
+          return {
+            id: col.id,
+            name: col.name,
+            slug: col.slug,
+            description: col.description,
+            type: col.type,
+            image_url: col.image_url,
+            products: stripStaffOnlyFields(products.map((cp) => cp.product)),
+            total_products: totalCount,
+          };
+        }),
+      );
+
+      return result;
+    };
+
+    if (!this.cache) return load();
+    return this.cache.getOrSet(
+      CACHE_KEYS.homepageCollections(productLimit),
+      CACHE_TTLS.HOMEPAGE_COLLECTIONS,
+      load,
+    );
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -320,6 +347,7 @@ export class CollectionsService {
     }
 
     const added = toInsert.length > 0 ? await this.collectionProductRepo.save(toInsert) : [];
+    this.eventEmitter?.emit(CACHE_EVENTS.COLLECTION_UPDATED, { collectionId });
     this.logger.log(`Added ${added.length} products to collection "${collection.name}"`);
     return added;
   }
@@ -338,6 +366,7 @@ export class CollectionsService {
     if (!cp) throw new NotFoundException('Product not found in this collection');
 
     await this.collectionProductRepo.delete(cp.id);
+    this.eventEmitter?.emit(CACHE_EVENTS.COLLECTION_UPDATED, { collectionId });
   }
 
   async reorderProducts(
@@ -362,6 +391,7 @@ export class CollectionsService {
       }
     });
 
+    this.eventEmitter?.emit(CACHE_EVENTS.COLLECTION_UPDATED, { collectionId });
     this.logger.log(`Reordered ${items.length} products in collection "${collection.name}"`);
   }
 
@@ -408,6 +438,7 @@ export class CollectionsService {
     collection.mime_type = mediaAsset.mime_type;
 
     await this.collectionRepo.save(collection);
+    this.eventEmitter?.emit(CACHE_EVENTS.COLLECTION_UPDATED, { collectionId: id });
     this.logger.log(`Uploaded image for collection "${collection.name}"`);
 
     return collection;
@@ -431,6 +462,7 @@ export class CollectionsService {
     collection.media_asset_id = null as any;
 
     await this.collectionRepo.save(collection);
+    this.eventEmitter?.emit(CACHE_EVENTS.COLLECTION_UPDATED, { collectionId: id });
     this.logger.log(`Removed image for collection "${collection.name}"`);
 
     return collection;
@@ -506,6 +538,7 @@ export class CollectionsService {
         last_refreshed_at: new Date(),
       });
 
+      this.eventEmitter?.emit(CACHE_EVENTS.COLLECTION_UPDATED, { collectionId });
       const elapsed = Date.now() - startTime;
       this.logger.log(
         `Refreshed collection "${collection.name}": +${toAdd.length} -${toRemove.length} (${elapsed}ms)`,

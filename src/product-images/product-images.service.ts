@@ -3,12 +3,15 @@ import {
   NotFoundException,
   BadRequestException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ProductImage } from './entities/product-image.entity';
 import { Product } from '../products/entities/product.entity';
 import { StorageService } from '../storage/storage.service';
+import { CACHE_EVENTS } from '../common/events/cache-events';
 
 @Injectable()
 export class ProductImagesService {
@@ -22,6 +25,7 @@ export class ProductImagesService {
     private readonly productRepository: Repository<Product>,
 
     private readonly storageService: StorageService,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   // ===============================
@@ -63,7 +67,9 @@ export class ProductImagesService {
       mime_type: file.mimetype,
     });
 
-    return this.imageRepository.save(image);
+    const saved = await this.imageRepository.save(image);
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_UPDATED, { productId });
+    return saved;
   }
 
   // ===============================
@@ -107,6 +113,7 @@ export class ProductImagesService {
     // Set target image as primary (sort_order = 0)
     image.sort_order = 0;
     await this.imageRepository.save(image);
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_UPDATED, { productId: image.product.id });
   }
 
   // ===============================
@@ -115,6 +122,7 @@ export class ProductImagesService {
   async remove(id: number): Promise<void> {
     const image = await this.imageRepository.findOne({
       where: { id },
+      relations: ['product'],
     });
 
     if (!image) {
@@ -130,6 +138,8 @@ export class ProductImagesService {
       }
     }
 
+    const productId = image.product?.id;
     await this.imageRepository.remove(image);
+    this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_UPDATED, { productId });
   }
 }

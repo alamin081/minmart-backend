@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, Brackets, IsNull } from 'typeorm';
@@ -17,6 +18,9 @@ import { UpdatePromoBannerDto } from './dto/update-promo-banner.dto';
 import { QueryPromoBannerDto } from './dto/query-promo-banner.dto';
 import { BulkBannerActionDto } from './dto/bulk-action.dto';
 import { ReorderBannersDto } from './dto/reorder-banners.dto';
+import { RedisCacheService } from '../redis/redis-cache.service';
+import { CACHE_KEYS, CACHE_TTLS } from '../redis/cache-keys';
+import { CACHE_EVENTS } from '../common/events/cache-events';
 
 @Injectable()
 export class PromoBannersService {
@@ -38,6 +42,7 @@ export class PromoBannersService {
     private readonly storageService: StorageService,
     private readonly dataSource: DataSource,
     private readonly eventEmitter: EventEmitter2,
+    @Optional() private readonly cache?: RedisCacheService,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -97,6 +102,7 @@ export class PromoBannersService {
     const banner = this.bannerRepo.create(bannerData);
     const saved = await this.bannerRepo.save(banner);
 
+    this.eventEmitter.emit(CACHE_EVENTS.BANNER_UPDATED, { bannerId: saved.id });
     this.logger.log(`Banner "${saved.heading || saved.id}" created by user ${userId}`);
     return this.transformBannerResponse(saved);
   }
@@ -194,6 +200,7 @@ export class PromoBannersService {
     banner.updated_by = userId;
     const saved = await this.bannerRepo.save(banner);
 
+    this.eventEmitter.emit(CACHE_EVENTS.BANNER_UPDATED, { bannerId: id });
     this.logger.log(`Banner ${id} updated by user ${userId}`);
     return this.transformBannerResponse(saved);
   }
@@ -210,6 +217,7 @@ export class PromoBannersService {
     await this.bannerRepo.save(banner);
     await this.bannerRepo.softRemove(banner);
 
+    this.eventEmitter.emit(CACHE_EVENTS.BANNER_UPDATED, { bannerId: id });
     this.logger.log(`Banner ${id} soft-deleted by user ${userId}`);
   }
 
@@ -265,6 +273,7 @@ export class PromoBannersService {
     banner.updated_by = userId;
 
     const saved = await this.bannerRepo.save(banner);
+    this.eventEmitter.emit(CACHE_EVENTS.BANNER_UPDATED, { bannerId: id });
     this.logger.log(`Banner ${id} image updated by user ${userId}`);
     return this.transformBannerResponse(saved);
   }
@@ -293,6 +302,7 @@ export class PromoBannersService {
     banner.updated_by = userId;
 
     const saved = await this.bannerRepo.save(banner);
+    this.eventEmitter.emit(CACHE_EVENTS.BANNER_UPDATED, { bannerId: id });
     this.logger.log(`Banner ${id} image removed by user ${userId}`);
     return this.transformBannerResponse(saved);
   }
@@ -449,58 +459,73 @@ export class PromoBannersService {
    * Applies scheduling filter.
    */
   async findActiveByZone(zone: PlacementZone): Promise<any[]> {
-    const now = new Date();
+    const load = async () => {
+      const now = new Date();
 
-    const banners = await this.bannerRepo
-      .createQueryBuilder('banner')
-      .select([
-        'banner.id',
-        'banner.heading',
-        'banner.sub_heading',
-        'banner.alt_text',
-        'banner.cta_text',
-        'banner.cta_color',
-        'banner.image_url',
-        'banner.file_size',
-        'banner.original_filename',
-        'banner.target_type',
-        'banner.collection_id',
-        'banner.category_id',
-        'banner.product_id',
-        'banner.target_url',
-        'banner.placement_zone',
-        'banner.sort_order',
-      ])
-      .where('banner.is_active = true')
-      .andWhere('banner.placement_zone = :zone', { zone })
-      .andWhere(
-        new Brackets((sub) => {
-          sub.where('banner.start_at IS NULL').orWhere('banner.start_at <= :now', { now });
-        }),
-      )
-      .andWhere(
-        new Brackets((sub) => {
-          sub.where('banner.end_at IS NULL').orWhere('banner.end_at >= :now', { now });
-        }),
-      )
-      .orderBy('banner.sort_order', 'ASC')
-      .getMany();
+      const banners = await this.bannerRepo
+        .createQueryBuilder('banner')
+        .select([
+          'banner.id',
+          'banner.heading',
+          'banner.sub_heading',
+          'banner.alt_text',
+          'banner.cta_text',
+          'banner.cta_color',
+          'banner.image_url',
+          'banner.file_size',
+          'banner.original_filename',
+          'banner.target_type',
+          'banner.collection_id',
+          'banner.category_id',
+          'banner.product_id',
+          'banner.target_url',
+          'banner.placement_zone',
+          'banner.sort_order',
+        ])
+        .where('banner.is_active = true')
+        .andWhere('banner.placement_zone = :zone', { zone })
+        .andWhere(
+          new Brackets((sub) => {
+            sub.where('banner.start_at IS NULL').orWhere('banner.start_at <= :now', { now });
+          }),
+        )
+        .andWhere(
+          new Brackets((sub) => {
+            sub.where('banner.end_at IS NULL').orWhere('banner.end_at >= :now', { now });
+          }),
+        )
+        .orderBy('banner.sort_order', 'ASC')
+        .getMany();
 
-    return banners.map((b) => this.transformBannerResponse(b));
+      return banners.map((b) => this.transformBannerResponse(b));
+    };
+
+    if (!this.cache) return load();
+    return this.cache.getOrSet(
+      CACHE_KEYS.publicBannersByZone(zone),
+      CACHE_TTLS.PUBLIC_BANNERS,
+      load,
+    );
   }
 
   /**
    * Public: get all active banners grouped by zone.
    */
   async findAllActive(): Promise<Record<string, any[]>> {
-    const zones = Object.values(PlacementZone);
-    const result: Record<string, any[]> = {};
+    const load = async () => {
+      const zones = Object.values(PlacementZone);
+      const entries = await Promise.all(
+        zones.map(async (zone) => [zone, await this.findActiveByZone(zone)] as const),
+      );
+      return Object.fromEntries(entries);
+    };
 
-    for (const zone of zones) {
-      result[zone] = await this.findActiveByZone(zone);
-    }
-
-    return result;
+    if (!this.cache) return load();
+    return this.cache.getOrSet(
+      CACHE_KEYS.publicBanners(),
+      CACHE_TTLS.PUBLIC_BANNERS,
+      load,
+    );
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -548,6 +573,7 @@ export class PromoBannersService {
       }
 
       await queryRunner.commitTransaction();
+      this.eventEmitter.emit(CACHE_EVENTS.BANNER_UPDATED, { ids: dto.ids, action: dto.action });
       this.logger.log(`Bulk ${dto.action}: ${affected}/${dto.ids.length} banners by user ${userId}`);
       return { affected };
     } catch (error) {
@@ -586,6 +612,7 @@ export class PromoBannersService {
       }
 
       await queryRunner.commitTransaction();
+      this.eventEmitter.emit(CACHE_EVENTS.BANNER_UPDATED, { zone: dto.placement_zone });
       this.logger.log(`Reordered ${dto.items.length} banners in zone ${dto.placement_zone}`);
     } catch (error) {
       await queryRunner.rollbackTransaction();
