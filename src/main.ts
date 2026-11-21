@@ -96,6 +96,10 @@ async function bootstrap() {
     logger.log(`📚 Swagger docs available at http://localhost:${process.env.PORT || 3000}/docs`);
   }
 
+  // Graceful shutdown: ensures RedisService / RedisCacheService / PubSub
+  // onModuleDestroy() hooks run `QUIT` cleanly on Docker SIGTERM.
+  app.enableShutdownHooks();
+
   const port = process.env.PORT ? parseInt(process.env.PORT) : 3000;
   // Bind to 0.0.0.0 for Docker container accessibility
   await app.listen(port, '0.0.0.0');

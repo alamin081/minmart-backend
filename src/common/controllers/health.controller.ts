@@ -1,9 +1,10 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Optional } from '@nestjs/common';
 import { Public } from '../decorators/public.decorator';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { RedisService } from '../../redis/redis.service';
+import { RedisCacheService } from '../../redis/redis-cache.service';
 
 @ApiTags('Health')
 @Controller('health')
@@ -12,6 +13,8 @@ export class HealthController {
     @InjectDataSource()
     private readonly dataSource: DataSource,
     private readonly redis: RedisService,
+    @Optional()
+    private readonly redisCache?: RedisCacheService,
   ) {}
 
   /**
@@ -21,19 +24,25 @@ export class HealthController {
    */
   @Public()
   @Get()
-  @ApiOperation({ summary: 'Health check — app + database + redis' })
+  @ApiOperation({ summary: 'Health check — app + database + redis + redis_cache' })
   async check() {
-    const dbHealthy = await this.checkDatabase();
-    const redis = await this.checkRedis();
+    const [dbHealthy, redis, redisCache] = await Promise.all([
+      this.checkDatabase(),
+      this.checkRedis(),
+      this.checkRedisCache(),
+    ]);
+
+    const healthy = dbHealthy && redis !== 'unavailable' && redisCache !== 'unavailable';
 
     return {
-      status: dbHealthy && redis !== 'unavailable' ? 'ok' : 'degraded',
+      status: healthy ? 'ok' : 'degraded',
       timestamp: new Date().toISOString(),
       uptime: process.uptime(),
       checks: {
         app: 'ok',
         database: dbHealthy ? 'ok' : 'error',
         redis,
+        redis_cache: redisCache,
       },
     };
   }
@@ -50,5 +59,10 @@ export class HealthController {
   private async checkRedis(): Promise<'ok' | 'unavailable' | 'disabled'> {
     if (!this.redis.enabled) return 'disabled';
     return (await this.redis.ping()) ? 'ok' : 'unavailable';
+  }
+
+  private async checkRedisCache(): Promise<'ok' | 'unavailable' | 'disabled'> {
+    if (!this.redisCache || !this.redisCache.enabled) return 'disabled';
+    return (await this.redisCache.ping()) ? 'ok' : 'unavailable';
   }
 }

@@ -60,6 +60,18 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
+  /** Publish a lightweight Pub/Sub message on Redis A. Never throws. */
+  async publish(channel: string, message: string): Promise<boolean> {
+    if (!this.client || this.client.status !== 'ready') return false;
+    try {
+      await this.client.publish(channel, message);
+      return true;
+    } catch (err) {
+      this.logFailure('PUBLISH', err);
+      return false;
+    }
+  }
+
   async onModuleDestroy(): Promise<void> {
     if (!this.client) return;
     try {
