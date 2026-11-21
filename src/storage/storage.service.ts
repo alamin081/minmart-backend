@@ -3,10 +3,13 @@ import {
   Logger,
   NotFoundException,
   InternalServerErrorException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
+import { RedisCacheService } from '../redis/redis-cache.service';
+import { CACHE_KEYS, CACHE_TTLS } from '../redis/cache-keys';
 
 import { StorageProvider } from './interfaces/storage-provider.interface';
 import { MediaAsset } from './entities/media-asset.entity';
@@ -50,6 +53,7 @@ export class StorageService {
 
     private readonly configService: StorageConfigService,
     private readonly databaseProvider: DatabaseStorageProvider,
+    @Optional() private readonly cache?: RedisCacheService,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -124,6 +128,7 @@ export class StorageService {
     }
 
     await this.assetRepo.remove(asset);
+    await this.cache?.deleteByPrefix(CACHE_KEYS.mediaPresignedPrefixForAsset(mediaAssetId));
     this.logger.log(`Deleted MediaAsset #${mediaAssetId} from ${asset.provider}`);
   }
 
@@ -157,22 +162,37 @@ export class StorageService {
    * buckets can serve images without public access policies.
    */
   async getServingUrl(mediaAssetId: number, expiresIn = 3600): Promise<string> {
-    const asset = await this.assetRepo.findOne({
-      where: { id: mediaAssetId },
-    });
+    const loadUrl = async (): Promise<string> => {
+      const asset = await this.assetRepo.findOne({
+        where: { id: mediaAssetId },
+      });
 
-    if (!asset) {
-      throw new NotFoundException(`MediaAsset #${mediaAssetId} not found`);
+      if (!asset) {
+        throw new NotFoundException(`MediaAsset #${mediaAssetId} not found`);
+      }
+
+      // DATABASE provider — internal route, no signing needed
+      if (asset.provider === 'DATABASE') {
+        return asset.url;
+      }
+
+      // S3 providers — generate a pre-signed URL for private bucket access
+      const provider = await this.resolveProviderForAsset(asset);
+      return provider.generateSignedUrl(asset.object_key, expiresIn);
+    };
+
+    // Never cache a presigned URL longer than (expiresIn - 600s) or 3000s,
+    // ensuring served URLs always have at least 10 minutes of remaining validity.
+    const safeTtlSeconds = Math.min(Math.max(0, expiresIn - 600), CACHE_TTLS.MEDIA_PRESIGNED_MAX);
+    if (!this.cache || safeTtlSeconds < 30) {
+      return loadUrl();
     }
 
-    // DATABASE provider — internal route, no signing needed
-    if (asset.provider === 'DATABASE') {
-      return asset.url;
-    }
-
-    // S3 providers — generate a pre-signed URL for private bucket access
-    const provider = await this.resolveProviderForAsset(asset);
-    return provider.generateSignedUrl(asset.object_key, expiresIn);
+    return this.cache.getOrSet(
+      CACHE_KEYS.mediaPresignedUrl(mediaAssetId, expiresIn),
+      safeTtlSeconds,
+      loadUrl,
+    );
   }
 
   // ═══════════════════════════════════════════════════════════════

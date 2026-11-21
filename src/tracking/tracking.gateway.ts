@@ -8,7 +8,7 @@ import {
   OnGatewayDisconnect,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { Logger, OnModuleDestroy, OnModuleInit, UnauthorizedException } from '@nestjs/common';
+import { Logger, OnModuleDestroy, OnModuleInit, Optional, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
@@ -27,6 +27,7 @@ import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
 import { checkAccessToken, legacySunsetPassed } from '../authentication/token-policy';
 import { Role } from '../common/enums/role.enum';
 import { SWEEP_QUERY_CHUNK, SocketEndReason, parseSweepIntervalMs } from './ws-sweep';
+import { TrackingLocationCacheService } from './tracking-location-cache.service';
 
 /**
  * Identity kept on the socket after the handshake. `exp` is the access
@@ -86,6 +87,7 @@ export class TrackingGateway
     private readonly configService: ConfigService,
     private readonly sessionsService: SessionsService,
     private readonly tokenBlacklistService: TokenBlacklistService,
+    @Optional() private readonly locationCache?: TrackingLocationCacheService,
   ) {}
 
   /**
@@ -226,17 +228,29 @@ export class TrackingGateway
     }
 
     try {
-      const log = this.trackingLogRepo.create({
-        delivery: { id: deliveryId } as Delivery,
-        latitude: data.latitude,
-        longitude: data.longitude,
-      });
-      await this.trackingLogRepo.save(log);
+      const cacheResult = this.locationCache
+        ? await this.locationCache.recordLocation({
+            deliveryId,
+            orderId: ctx.orderId,
+            agentId: user.sub,
+            latitude: data.latitude,
+            longitude: data.longitude,
+          })
+        : { shouldPersistToDb: true, cached: false, timestamp: new Date() };
+
+      if (cacheResult.shouldPersistToDb) {
+        const log = this.trackingLogRepo.create({
+          delivery: { id: deliveryId } as Delivery,
+          latitude: data.latitude,
+          longitude: data.longitude,
+        });
+        await this.trackingLogRepo.save(log);
+      }
 
       this.server.to(`order_${ctx.orderId}`).emit('location_update', {
         latitude: data.latitude,
         longitude: data.longitude,
-        timestamp: new Date().toISOString(),
+        timestamp: cacheResult.timestamp.toISOString(),
       });
 
       return { event: 'location_saved' };

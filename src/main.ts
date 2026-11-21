@@ -14,6 +14,8 @@ import * as cookieParser from 'cookie-parser';
 import { corsOptions, parseFrontendOrigin } from './config/cors.config';
 import { forwardedHeadersMiddleware, parseClientIpSource, parseTrustedProxies, TrustFn } from './common/http/client-ip';
 import { ContextLogger } from './common/logger/context-logger';
+import { ConfigService } from '@nestjs/config';
+import { RedisIoAdapter } from './tracking/redis-io.adapter';
 
 
 async function bootstrap() {
@@ -96,8 +98,14 @@ async function bootstrap() {
     logger.log(`📚 Swagger docs available at http://localhost:${process.env.PORT || 3000}/docs`);
   }
 
-  // Graceful shutdown: ensures RedisService / RedisCacheService / PubSub
-  // onModuleDestroy() hooks run `QUIT` cleanly on Docker SIGTERM.
+  // Multi-instance Socket.IO Redis adapter (only active when REDIS_ENABLED=true;
+  // fails open to default in-memory adapter if Redis A is unreachable).
+  const redisIoAdapter = new RedisIoAdapter(app);
+  await redisIoAdapter.connectToRedis(app.get(ConfigService));
+  app.useWebSocketAdapter(redisIoAdapter);
+
+  // Graceful shutdown: ensures RedisService / RedisCacheService / PubSub /
+  // Socket.IO Redis adapter / BullMQ workers close cleanly on Docker SIGTERM.
   app.enableShutdownHooks();
 
   const port = process.env.PORT ? parseInt(process.env.PORT) : 3000;

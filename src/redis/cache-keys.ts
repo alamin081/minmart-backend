@@ -47,7 +47,14 @@ export const CACHE_PREFIXES = {
   PRODUCT_DISPLAY: 'cache:public:product-display:',
   SEARCH_SUGGESTIONS: 'cache:search:suggestions:',
   SEARCH_POPULAR: 'cache:search:popular:',
+  GEO_REVERSE: 'cache:geo:rev:',
+  MEDIA_PRESIGNED: 'cache:media:presigned:',
 } as const;
+
+function normalizeCoord4(coord: number): string {
+  const fixed = Number(coord).toFixed(4);
+  return fixed === '-0.0000' ? '0.0000' : fixed;
+}
 
 export const CACHE_KEYS = {
   homepageLayouts: () => 'cache:public:homepage:layouts',
@@ -77,6 +84,12 @@ export const CACHE_KEYS = {
     `cache:search:suggestions:${hashCacheQuery(normalizedQuery)}:${Math.max(1, Math.min(50, Math.floor(limit || 10)))}`,
   searchPopular: (limit: number, days: number) =>
     `cache:search:popular:${Math.max(1, Math.min(100, Math.floor(limit || 10)))}:${Math.max(1, Math.min(365, Math.floor(days || 30)))}`,
+  reverseGeocode: (lat: number, lng: number) =>
+    `cache:geo:rev:${normalizeCoord4(lat)}:${normalizeCoord4(lng)}`,
+  mediaPresignedUrl: (mediaAssetId: number, expiresIn: number) =>
+    `cache:media:presigned:${mediaAssetId}:${Math.max(60, Math.floor(expiresIn || 3600))}`,
+  mediaPresignedPrefixForAsset: (mediaAssetId: number) =>
+    `cache:media:presigned:${mediaAssetId}:`,
 } as const;
 
 /** Base TTLs in seconds (random ±10% jitter is applied by RedisCacheService.set). */
@@ -94,4 +107,6 @@ export const CACHE_TTLS = {
   PRODUCT_DETAIL: 2 * 60,             // 2 min
   SEARCH_SUGGESTIONS: 5 * 60,         // 5 min
   SEARCH_POPULAR: 10 * 60,            // 10 min
+  REVERSE_GEOCODE: 14 * 24 * 60 * 60, // 14 days (OSM Nominatim rate-limit protection)
+  MEDIA_PRESIGNED_MAX: 50 * 60,       // 50 min cap for 1-hour S3 presigned URLs
 } as const;

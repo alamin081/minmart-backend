@@ -202,6 +202,7 @@ export class CacheInvalidationService implements OnModuleInit, OnModuleDestroy {
   @OnEvent(CACHE_EVENTS.STORAGE_CONFIG_CHANGED, { async: true })
   async handleStorageConfigChanged(): Promise<void> {
     await this.safeRun('storage.config_changed', async () => {
+      await this.cache.deleteByPrefix(CACHE_PREFIXES.MEDIA_PRESIGNED);
       await this.publishRemote(CACHE_EVENTS.STORAGE_CONFIG_CHANGED, []);
     });
   }
