@@ -1,9 +1,21 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { MailerService } from '@nestjs-modules/mailer';
+import { QueuesService } from '../queues/queues.service';
 
 @Injectable()
 export class EmailService {
-  constructor(private readonly mailer: MailerService) {}
+  constructor(
+    private readonly mailer: MailerService,
+    @Optional() private readonly queuesService?: QueuesService,
+  ) {}
+
+  private async dispatch(to: string, subject: string, html: string, kind: string): Promise<void> {
+    if (this.queuesService?.enabled) {
+      const queued = await this.queuesService.enqueueEmail({ to, subject, html, kind });
+      if (queued) return;
+    }
+    await this.mailer.sendMail({ to, subject, html });
+  }
 
   async sendWelcomeEmail(to: string, name?: string) {
     const subject = '🎉 Welcome to MinMart!';
@@ -19,7 +31,7 @@ export class EmailService {
       `<p>Happy shopping! 🛒</p>` +
       `<p>— The MinMart Team</p>`;
 
-    await this.mailer.sendMail({ to, subject, html });
+    await this.dispatch(to, subject, html, 'welcome');
   }
 
   async sendPasswordResetEmail(to: string, name?: string, resetUrl?: string) {
@@ -32,7 +44,7 @@ export class EmailService {
       `<p>If you didn't request this, please ignore this email.</p>` +
       `<p>— The MinMart Team</p>`;
 
-    await this.mailer.sendMail({ to, subject, html });
+    await this.dispatch(to, subject, html, 'password-reset');
   }
 
   async sendOrderConfirmationEmail(to: string, name: string, orderNumber: string, total: number) {
@@ -44,7 +56,7 @@ export class EmailService {
       `<p>We'll notify you when your order is on its way.</p>` +
       `<p>— The MinMart Team</p>`;
 
-    await this.mailer.sendMail({ to, subject, html });
+    await this.dispatch(to, subject, html, 'order-confirmation');
   }
 
   async sendPaymentSuccessEmail(to: string, name: string, orderNumber: string, amount: number) {
@@ -55,7 +67,7 @@ export class EmailService {
       `<p>Your order is now being processed.</p>` +
       `<p>— The MinMart Team</p>`;
 
-    await this.mailer.sendMail({ to, subject, html });
+    await this.dispatch(to, subject, html, 'payment-success');
   }
 
   async sendDeliveryUpdateEmail(to: string, name: string, orderNumber: string, status: string) {
@@ -65,7 +77,7 @@ export class EmailService {
       `<p>Your order <strong>#${orderNumber}</strong> status has been updated to: <strong>${status}</strong></p>` +
       `<p>— The MinMart Team</p>`;
 
-    await this.mailer.sendMail({ to, subject, html });
+    await this.dispatch(to, subject, html, 'delivery-update');
   }
 
   /**
@@ -79,14 +91,15 @@ export class EmailService {
       `<p>Hello${name ? ' ' + esc(name) : ''},</p>` +
       lines.map((l) => `<p>${esc(l)}</p>`).join('') +
       `<p>— MinMart security</p>`;
-    await this.mailer.sendMail({ to, subject: `MinMart — ${subject}`, html });
+    await this.dispatch(to, `MinMart — ${subject}`, html, 'security-notice');
   }
 
   async sendLoginNotice(to: string, name?: string) {
-    await this.mailer.sendMail({
+    await this.dispatch(
       to,
-      subject: '🔔 MinMart - New Login Detected',
-      html: `<p>Hello${name ? ' ' + name : ''}, you've just logged in to your MinMart account.</p>`,
-    });
+      '🔔 MinMart - New Login Detected',
+      `<p>Hello${name ? ' ' + name : ''}, you've just logged in to your MinMart account.</p>`,
+      'login-notice',
+    );
   }
 }

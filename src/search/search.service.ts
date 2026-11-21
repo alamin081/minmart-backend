@@ -8,6 +8,7 @@ import { SearchLog } from './entities/search-log.entity';
 import { escapeLike } from '../common/utils/escape-like';
 import { RedisCacheService } from '../redis/redis-cache.service';
 import { CACHE_KEYS, CACHE_TTLS } from '../redis/cache-keys';
+import { QueuesService } from '../queues/queues.service';
 
 export interface SearchOptions {
   query: string;
@@ -39,6 +40,7 @@ export class SearchService implements OnModuleInit {
     private readonly searchLogRepo: Repository<SearchLog>,
     private readonly dataSource: DataSource,
     @Optional() private readonly cache?: RedisCacheService,
+    @Optional() private readonly queuesService?: QueuesService,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -703,18 +705,34 @@ export class SearchService implements OnModuleInit {
     executionTime?: number,
   ): Promise<void> {
     try {
+      const normalizedFilters = filters
+        ? {
+            categoryId: filters.categoryId,
+            brandId: filters.brandId,
+            tags: filters.tags,
+            minPrice: filters.minPrice,
+            maxPrice: filters.maxPrice,
+          }
+        : undefined;
+
+      if (this.queuesService?.enabled) {
+        const queued = await this.queuesService.enqueueSearchLog({
+          query,
+          normalizedQuery: query.toLowerCase().trim(),
+          resultCount,
+          userId: userId || undefined,
+          filters: normalizedFilters,
+          executionTimeMs: executionTime || 0,
+        });
+        if (queued) return;
+      }
+
       const log = new SearchLog();
       log.query = query;
       log.normalized_query = query.toLowerCase().trim();
       log.result_count = resultCount;
       log.user_id = userId || undefined;
-      log.filters = filters ? {
-        categoryId: filters.categoryId,
-        brandId: filters.brandId,
-        tags: filters.tags,
-        minPrice: filters.minPrice,
-        maxPrice: filters.maxPrice,
-      } : undefined;
+      log.filters = normalizedFilters;
       log.execution_time_ms = executionTime || 0;
       await this.searchLogRepo.save(log);
     } catch (err) {

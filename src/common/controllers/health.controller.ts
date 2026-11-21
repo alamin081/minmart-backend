@@ -5,6 +5,7 @@ import { DataSource } from 'typeorm';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { RedisService } from '../../redis/redis.service';
 import { RedisCacheService } from '../../redis/redis-cache.service';
+import { QueuesService } from '../../queues/queues.service';
 
 @ApiTags('Health')
 @Controller('health')
@@ -15,6 +16,8 @@ export class HealthController {
     private readonly redis: RedisService,
     @Optional()
     private readonly redisCache?: RedisCacheService,
+    @Optional()
+    private readonly queues?: QueuesService,
   ) {}
 
   /**
@@ -24,15 +27,20 @@ export class HealthController {
    */
   @Public()
   @Get()
-  @ApiOperation({ summary: 'Health check — app + database + redis + redis_cache' })
+  @ApiOperation({ summary: 'Health check — app + database + redis + redis_cache + queues' })
   async check() {
-    const [dbHealthy, redis, redisCache] = await Promise.all([
+    const [dbHealthy, redis, redisCache, queues] = await Promise.all([
       this.checkDatabase(),
       this.checkRedis(),
       this.checkRedisCache(),
+      this.checkQueues(),
     ]);
 
-    const healthy = dbHealthy && redis !== 'unavailable' && redisCache !== 'unavailable';
+    const healthy =
+      dbHealthy &&
+      redis !== 'unavailable' &&
+      redisCache !== 'unavailable' &&
+      queues !== 'unavailable';
 
     return {
       status: healthy ? 'ok' : 'degraded',
@@ -43,6 +51,7 @@ export class HealthController {
         database: dbHealthy ? 'ok' : 'error',
         redis,
         redis_cache: redisCache,
+        queues,
       },
     };
   }
@@ -64,5 +73,10 @@ export class HealthController {
   private async checkRedisCache(): Promise<'ok' | 'unavailable' | 'disabled'> {
     if (!this.redisCache || !this.redisCache.enabled) return 'disabled';
     return (await this.redisCache.ping()) ? 'ok' : 'unavailable';
+  }
+
+  private async checkQueues(): Promise<'ok' | 'unavailable' | 'disabled'> {
+    if (!this.queues) return 'disabled';
+    return this.queues.checkHealth();
   }
 }

@@ -1,10 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Notification } from './entities/notification.entity';
 import { EmailService } from '../email/email.service';
 import { OrdersService } from '../orders/orders.service';
+import { QueuesService } from '../queues/queues.service';
 
 @Injectable()
 export class NotificationsService {
@@ -15,7 +16,28 @@ export class NotificationsService {
     private readonly notificationRepo: Repository<Notification>,
     private readonly ordersService: OrdersService,
     private readonly emailService: EmailService,
+    @Optional() private readonly queuesService?: QueuesService,
   ) {}
+
+  private async enqueueOrCreateNotification(
+    userId: number,
+    type: string,
+    title: string,
+    message: string,
+    data?: Record<string, unknown>,
+  ): Promise<void> {
+    if (this.queuesService?.enabled) {
+      const queued = await this.queuesService.enqueueNotification({
+        userId,
+        type,
+        title,
+        message,
+        data,
+      });
+      if (queued) return;
+    }
+    await this.createNotification(userId, type, title, message, data);
+  }
 
   // ─── Event Listeners ──────────────────────────────────────────
 
@@ -29,7 +51,7 @@ export class NotificationsService {
     try {
       this.logger.log(`[Event] order.created: ${payload.orderNumber}`);
 
-      await this.createNotification(
+      await this.enqueueOrCreateNotification(
         payload.userId,
         'order',
         'Order Placed Successfully',
@@ -54,7 +76,7 @@ export class NotificationsService {
       const order = await this.ordersService.findOne(payload.orderId);
 
       if (order && order.user) {
-        await this.createNotification(
+        await this.enqueueOrCreateNotification(
           order.user.id,
           'payment',
           'Payment Successful',
@@ -82,7 +104,7 @@ export class NotificationsService {
       const order = await this.ordersService.findOne(payload.orderId);
 
       if (order && order.user) {
-        await this.createNotification(
+        await this.enqueueOrCreateNotification(
           order.user.id,
           'order',
           'Order Status Updated',
@@ -104,7 +126,7 @@ export class NotificationsService {
     try {
       this.logger.log(`[Event] delivery.assigned: delivery ${payload.deliveryId} to agent ${payload.agentId}`);
 
-      await this.createNotification(
+      await this.enqueueOrCreateNotification(
         payload.agentId,
         'delivery',
         'New Delivery Assignment',
