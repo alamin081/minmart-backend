@@ -34,6 +34,22 @@ export class NotificationsService {
         message,
         data,
       });
+
+      // Feature-gated push dispatch hook (only fires when PUSH_PROVIDER is configured)
+      if (process.env.PUSH_PROVIDER) {
+        const channel =
+          type === 'delivery' || type === 'security' || type === 'promo' ? type : 'order';
+        void this.queuesService
+          .enqueuePushNotification({
+            userId,
+            title,
+            body: message,
+            data,
+            channel,
+          })
+          .catch(() => undefined);
+      }
+
       if (queued) return;
     }
     await this.createNotification(userId, type, title, message, data);
@@ -151,15 +167,42 @@ export class NotificationsService {
     }
   }
 
+  @OnEvent('order.cancelled')
+  async handleOrderCancelled(payload: {
+    orderId: number;
+    orderNumber: string;
+  }) {
+    try {
+      this.logger.log(`[Event] order.cancelled: ${payload.orderNumber}`);
+      const order = await this.ordersService.findOne(payload.orderId);
+      if (order && order.user) {
+        await this.enqueueOrCreateNotification(
+          order.user.id,
+          'order',
+          'Order Cancelled',
+          `Your order #${payload.orderNumber} has been cancelled.`,
+          payload,
+        );
+      }
+    } catch (e) {
+      this.logger.error(`Failed to handle order.cancelled event: ${e.message}`, e.stack);
+    }
+  }
+
   @OnEvent('inventory.low_stock')
   async handleLowStock(payload: {
-    productId: number;
+    variantId?: number;
+    productId?: number;
+    warehouseId?: number;
     currentStock: number;
     threshold: number;
   }) {
     try {
+      const target = payload.variantId
+        ? `Variant ${payload.variantId}`
+        : `Product ${payload.productId ?? 'unknown'}`;
       this.logger.warn(
-        `[Event] inventory.low_stock: Product ${payload.productId} has ${payload.currentStock} units (threshold: ${payload.threshold})`,
+        `[Event] inventory.low_stock: ${target} has ${payload.currentStock} units (threshold: ${payload.threshold})`,
       );
       // In production, notify all admins
     } catch (e) {

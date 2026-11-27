@@ -12,6 +12,7 @@ import { ProductImage } from './entities/product-image.entity';
 import { Product } from '../products/entities/product.entity';
 import { StorageService } from '../storage/storage.service';
 import { CACHE_EVENTS } from '../common/events/cache-events';
+import { QueuesService } from '../queues/queues.service';
 
 @Injectable()
 export class ProductImagesService {
@@ -26,6 +27,7 @@ export class ProductImagesService {
 
     private readonly storageService: StorageService,
     @Optional() private readonly eventEmitter?: EventEmitter2,
+    @Optional() private readonly queuesService?: QueuesService,
   ) {}
 
   // ===============================
@@ -69,6 +71,24 @@ export class ProductImagesService {
 
     const saved = await this.imageRepository.save(image);
     this.eventEmitter?.emit(CACHE_EVENTS.PRODUCT_UPDATED, { productId });
+
+    // Feature-gated async image post-processing hook (active only when explicitly enabled)
+    if (
+      this.queuesService?.enabled &&
+      process.env.IMAGE_PROCESSING_ENABLED === 'true' &&
+      mediaAsset.id
+    ) {
+      void this.queuesService
+        .enqueueImageProcessing({
+          mediaAssetId: mediaAsset.id,
+          ownerType: 'product',
+          ownerId: productId,
+          mimeType: file.mimetype,
+          jobId: `img-product-${mediaAsset.id}`,
+        })
+        .catch(() => undefined);
+    }
+
     return saved;
   }
 

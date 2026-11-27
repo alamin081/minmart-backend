@@ -125,13 +125,137 @@ describe('QueuesService & BullMQ Processors', () => {
         id: 'p1',
         data: { userId: 7, title: 'Hi', body: 'Msg' },
       } as never),
-    ).resolves.toEqual({ delivered: false, skippedReason: 'provider_not_configured' });
+    ).resolves.toEqual({
+      delivered: false,
+      skippedReason: 'provider_not_configured',
+      channel: 'order',
+      userId: 7,
+    });
+
+    await expect(
+      new PushNotificationProcessor().process({
+        id: 'p-bad',
+        data: { userId: 0, title: '', body: '' },
+      } as never),
+    ).rejects.toThrow(/Invalid push job/);
 
     await expect(
       new ImageProcessingProcessor().process({
         id: 'i1',
         data: { mediaAssetId: 5, ownerType: 'product', ownerId: 1, mimeType: 'image/png' },
       } as never),
-    ).resolves.toEqual({ processed: false, skippedReason: 'sharp_deferred' });
+    ).resolves.toEqual({
+      processed: false,
+      skippedReason: 'sharp_deferred',
+      mediaAssetId: 5,
+      mimeType: 'image/png',
+    });
+
+    await expect(
+      new ImageProcessingProcessor().process({
+        id: 'i-bad',
+        data: { mediaAssetId: 5, ownerType: 'product', ownerId: 1, mimeType: 'text/html' },
+      } as never),
+    ).rejects.toThrow(/unsupported mimeType/);
+  });
+
+  it('bounds hanging BullMQ enqueue and health-check within <=500ms on Redis A outage and falls back inline', async () => {
+    const prevTimeout = process.env.REDIS_BULLMQ_TIMEOUT_MS;
+    process.env.REDIS_BULLMQ_TIMEOUT_MS = '80';
+
+    try {
+      const neverResolvingQueue = {
+        name: 'email-queue',
+        add: jest.fn(() => new Promise(() => undefined)),
+        getJobCounts: jest.fn(() => new Promise(() => undefined)),
+      };
+      const service = new QueuesService(neverResolvingQueue as never);
+
+      const startEnqueue = Date.now();
+      const enqueued = await service.enqueueEmail({
+        to: 'user@example.com',
+        subject: 'Outage test',
+        html: '<p>Test</p>',
+        jobId: 'email-outage-1',
+      });
+      const enqueueElapsed = Date.now() - startEnqueue;
+
+      expect(enqueued).toBe(false);
+      expect(enqueueElapsed).toBeLessThan(500);
+
+      const startHealth = Date.now();
+      const health = await service.checkHealth();
+      const healthElapsed = Date.now() - startHealth;
+
+      expect(health).toBe('unavailable');
+      expect(healthElapsed).toBeLessThan(500);
+
+      // Verify EmailService falls back to SMTP inline when queue times out
+      const mailer = { sendMail: jest.fn(async () => undefined) };
+      const emailService = new EmailService(mailer as never, service);
+      await emailService.sendWelcomeEmail('user@example.com', 'Alamin');
+      expect(mailer.sendMail).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevTimeout === undefined) {
+        delete process.env.REDIS_BULLMQ_TIMEOUT_MS;
+      } else {
+        process.env.REDIS_BULLMQ_TIMEOUT_MS = prevTimeout;
+      }
+    }
+  });
+
+  it('fast-fails immediately (<50ms) when BullMQ underlying ioredis client status is not ready', async () => {
+    const disconnectedQueue = {
+      name: 'email-queue',
+      _client: { status: 'reconnecting' },
+      add: jest.fn(async () => ({ id: 'should-not-run' })),
+      getJobCounts: jest.fn(async () => ({ waiting: 0 })),
+    };
+
+    const service = new QueuesService(disconnectedQueue as never);
+    const started = Date.now();
+    const ok = await service.enqueueEmail({
+      to: 'fast@example.com',
+      subject: 'Fast fail',
+      html: '<p>Fast</p>',
+    });
+    const health = await service.checkHealth();
+    const elapsed = Date.now() - started;
+
+    expect(ok).toBe(false);
+    expect(health).toBe('unavailable');
+    expect(elapsed).toBeLessThan(50);
+    expect(disconnectedQueue.add).not.toHaveBeenCalled();
+    expect(disconnectedQueue.getJobCounts).not.toHaveBeenCalled();
+  });
+
+  it('forwards optional jobId and reports per-queue summaries via getQueuesHealth()', async () => {
+    const emailQ = createMockQueue('email-queue');
+    emailQ.getJobCounts.mockResolvedValue({ waiting: 2, failed: 1 } as never);
+    const service = new QueuesService(emailQ as never);
+
+    await service.enqueueEmail({
+      to: 'dedup@example.com',
+      subject: 'Dedup',
+      html: '<p>Dedup</p>',
+      kind: 'order-confirm',
+      jobId: 'order-confirm-42',
+    });
+
+    expect(emailQ.add).toHaveBeenCalledWith(
+      'order-confirm',
+      expect.not.objectContaining({ jobId: 'order-confirm-42' }),
+      expect.objectContaining({ jobId: 'order-confirm-42' }),
+    );
+
+    const summaries = await service.getQueuesHealth();
+    expect(summaries).toHaveLength(5);
+    expect(summaries[0]).toEqual({
+      name: 'email-queue',
+      state: 'ok',
+      waiting: 2,
+      failed: 1,
+    });
+    expect(summaries[1]).toEqual({ name: 'notification-queue', state: 'disabled' });
   });
 });

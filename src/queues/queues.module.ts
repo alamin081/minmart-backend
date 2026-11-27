@@ -56,6 +56,8 @@ export class QueuesModule {
               db: Number(config.get<string | number>('REDIS_DB') ?? 0),
               maxRetriesPerRequest: null,
               enableReadyCheck: false,
+              connectTimeout: 1_500,
+              retryStrategy: (attempt: number) => Math.min(attempt * 200, 5_000),
             },
           }),
         }),

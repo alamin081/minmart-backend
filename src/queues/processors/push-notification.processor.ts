@@ -3,20 +3,44 @@ import { Logger } from '@nestjs/common';
 import type { Job } from 'bullmq';
 import { PushNotificationJobPayload, QUEUE_NAMES } from '../queues.constants';
 
+export interface PushProcessResult {
+  delivered: boolean;
+  skippedReason?: string;
+  channel: string;
+  userId: number;
+}
+
 /**
- * Push notification worker scaffold (FCM / Expo Push ready).
- * Processes push dispatch jobs asynchronously with BullMQ retry/backoff
- * once device push tokens and provider credentials are wired in.
+ * Push notification worker (FCM / Expo Push feature-gated).
+ * Validates every job payload strictly so malformed jobs surface in BullMQ's
+ * failed DLQ, while cleanly reporting `provider_not_configured` until
+ * `PUSH_PROVIDER` + device push tokens are configured.
  */
 @Processor(QUEUE_NAMES.PUSH_NOTIFICATION, { concurrency: 5 })
 export class PushNotificationProcessor extends WorkerHost {
   private readonly logger = new Logger(PushNotificationProcessor.name);
 
-  async process(job: Job<PushNotificationJobPayload>): Promise<{ delivered: boolean; skippedReason: string }> {
-    this.logger.debug(
-      `Push job ${job.id} queued for user=${job.data.userId} channel=${job.data.channel ?? 'general'} (push provider not configured yet)`,
+  async process(job: Job<PushNotificationJobPayload>): Promise<PushProcessResult> {
+    const { userId, title, body, channel = 'order' } = job.data ?? ({} as PushNotificationJobPayload);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      throw new Error(`Invalid push job ${job.id}: userId must be a positive integer`);
+    }
+    if (!title?.trim() || !body?.trim()) {
+      throw new Error(`Invalid push job ${job.id}: title and body are required`);
+    }
+
+    const provider = (process.env.PUSH_PROVIDER || '').trim().toLowerCase();
+    if (!provider) {
+      this.logger.debug(
+        `Push job ${job.id} validated for user=${userId} channel=${channel} (feature-gated: PUSH_PROVIDER not configured)`,
+      );
+      return { delivered: false, skippedReason: 'provider_not_configured', channel, userId };
+    }
+
+    this.logger.warn(
+      `Push job ${job.id} for user=${userId}: provider "${provider}" is not yet wired for transport`,
     );
-    return { delivered: false, skippedReason: 'provider_not_configured' };
+    return { delivered: false, skippedReason: `unsupported_provider:${provider}`, channel, userId };
   }
 
   @OnWorkerEvent('failed')
