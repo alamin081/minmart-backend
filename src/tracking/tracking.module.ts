@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { TrackingController } from './tracking.controller';
 import { TrackingGateway } from './tracking.gateway';
+import { TrackingLocationCacheService } from './tracking-location-cache.service';
 import { TrackingLog } from './entities/tracking-log.entity';
 import { SessionsModule } from '../sessions/sessions.module';
 import { DeliveryModule } from '../delivery/delivery.module';
@@ -17,7 +18,7 @@ import { DeliveryModule } from '../delivery/delivery.module';
     DeliveryModule,
   ],
   controllers: [TrackingController],
-  providers: [TrackingGateway],
-  exports: [TrackingGateway],
+  providers: [TrackingGateway, TrackingLocationCacheService],
+  exports: [TrackingGateway, TrackingLocationCacheService],
 })
 export class TrackingModule {}

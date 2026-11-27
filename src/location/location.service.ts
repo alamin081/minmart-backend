@@ -1,10 +1,14 @@
-import { Injectable, BadRequestException } from '@nestjs/common';
+import { Injectable, BadRequestException, Optional } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Not, IsNull } from 'typeorm';
 import { firstValueFrom } from 'rxjs';
 import { Warehouse } from '../warehouses/entities/warehouse.entity';
 import { UserAddress } from '../user-addresses/entities/user-address.entity';
+import { RedisCacheService } from '../redis/redis-cache.service';
+import { CACHE_KEYS, CACHE_TTLS } from '../redis/cache-keys';
+
+const NOMINATIM_TIMEOUT_MS = 4_000;
 
 @Injectable()
 export class LocationService {
@@ -12,46 +16,66 @@ export class LocationService {
     private readonly httpService: HttpService,
     @InjectRepository(Warehouse) private readonly warehouseRepo: Repository<Warehouse>,
     @InjectRepository(UserAddress) private readonly userAddressRepo: Repository<UserAddress>,
+    @Optional() private readonly cache?: RedisCacheService,
   ) {}
 
-  // ─── METHOD 1: Reverse Geocode via Nominatim ──────────────────────────────
+  // ─── METHOD 1: Reverse Geocode via Nominatim (Cached 14d in Redis B) ──────
   async reverseGeocode(lat: number, lng: number) {
-    try {
-      const response = await firstValueFrom(
-        this.httpService.get('https://nominatim.openstreetmap.org/reverse', {
-          params: {
-            lat,
-            lon: lng,
-            format: 'json',
-            addressdetails: 1,
-          },
-          headers: {
-            'User-Agent': 'MinMart-App/1.0',
-          },
-        }),
-      );
+    const fetchFromNominatim = async () => {
+      try {
+        const response = await firstValueFrom(
+          this.httpService.get('https://nominatim.openstreetmap.org/reverse', {
+            params: {
+              lat,
+              lon: lng,
+              format: 'json',
+              addressdetails: 1,
+            },
+            headers: {
+              'User-Agent': 'MinMart-App/1.0 (+https://minmart.app)',
+            },
+            timeout: NOMINATIM_TIMEOUT_MS,
+          }),
+        );
 
-      const data = response.data;
+        const data = response.data;
 
-      return {
-        formatted_address: data.display_name,
-        division: data.address?.state || null,
-        district: data.address?.county || data.address?.city || null,
-        area:
-          data.address?.suburb ||
-          data.address?.neighbourhood ||
-          data.address?.village ||
-          null,
-        city: data.address?.city || data.address?.town || null,
-        postal_code: data.address?.postcode || null,
-        latitude: lat,
-        longitude: lng,
-      };
-    } catch (error) {
-      throw new BadRequestException(
-        `Failed to reverse geocode coordinates: ${error.message}`,
-      );
+        return {
+          formatted_address: data.display_name,
+          division: data.address?.state || null,
+          district: data.address?.county || data.address?.city || null,
+          area:
+            data.address?.suburb ||
+            data.address?.neighbourhood ||
+            data.address?.village ||
+            null,
+          city: data.address?.city || data.address?.town || null,
+          postal_code: data.address?.postcode || null,
+          latitude: lat,
+          longitude: lng,
+        };
+      } catch (error) {
+        throw new BadRequestException(
+          `Failed to reverse geocode coordinates: ${error.message}`,
+        );
+      }
+    };
+
+    if (!this.cache) {
+      return fetchFromNominatim();
     }
+
+    const cached = await this.cache.getOrSet(
+      CACHE_KEYS.reverseGeocode(lat, lng),
+      CACHE_TTLS.REVERSE_GEOCODE,
+      fetchFromNominatim,
+    );
+
+    return {
+      ...cached,
+      latitude: lat,
+      longitude: lng,
+    };
   }
 
   // ─── METHOD 2: Haversine Distance (private) ───────────────────────────────

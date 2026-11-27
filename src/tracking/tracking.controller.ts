@@ -8,6 +8,7 @@ import {
   UseGuards,
   NotFoundException,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -28,6 +29,7 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { Role } from '../common/enums/role.enum';
 import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
 import { ApiStandardErrors } from '../common/swagger';
+import { TrackingLocationCacheService } from './tracking-location-cache.service';
 
 /** Same reply for "no such delivery" and "not yours", so ids cannot be probed. */
 const DELIVERY_NOT_FOUND = 'Delivery not found';
@@ -40,6 +42,7 @@ export class TrackingController {
     @InjectRepository(TrackingLog)
     private readonly trackingLogRepo: Repository<TrackingLog>,
     private readonly deliveryAccess: DeliveryAccessService,
+    @Optional() private readonly locationCache?: TrackingLocationCacheService,
   ) {}
 
   /**
@@ -69,7 +72,16 @@ export class TrackingController {
       latitude: body.latitude,
       longitude: body.longitude,
     });
-    return this.trackingLogRepo.save(log);
+    const saved = await this.trackingLogRepo.save(log);
+    await this.locationCache?.recordLocation({
+      deliveryId,
+      orderId: ctx.orderId,
+      agentId: user.sub,
+      latitude: body.latitude,
+      longitude: body.longitude,
+      forcePersist: true,
+    });
+    return saved;
   }
 
   /**
@@ -87,6 +99,16 @@ export class TrackingController {
     const ctx = await this.visibleDelivery(deliveryId, user);
     if (!isLiveDelivery(ctx)) {
       return { message: 'Live tracking is not active for this delivery' };
+    }
+
+    const cached = await this.locationCache?.getLatestLocation(deliveryId);
+    if (cached) {
+      return {
+        delivery: { id: deliveryId },
+        latitude: cached.latitude,
+        longitude: cached.longitude,
+        timestamp: cached.timestamp,
+      };
     }
 
     const latest = await this.trackingLogRepo.findOne({

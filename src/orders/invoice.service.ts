@@ -74,7 +74,7 @@ export class InvoiceService {
 
     // Price breakdown
     const subtotal = lineItems.reduce((sum, item) => sum + (Number(item.unit_price) * item.quantity), 0);
-    const totalDiscount = lineItems.reduce((sum, item) => sum + item.discount_applied, 0);
+    const orderDiscount = Number(order.discount_amount || 0);
     const totalTax = lineItems.reduce((sum, item) => sum + item.tax_amount, 0);
 
     return {
@@ -105,7 +105,7 @@ export class InvoiceService {
       // Price breakdown
       pricing: {
         subtotal: Math.round(subtotal * 100) / 100,
-        discount: Math.round(totalDiscount * 100) / 100,
+        discount: Math.round(orderDiscount * 100) / 100,
         tax: Math.round(totalTax * 100) / 100,
         delivery_charge: Number(order.delivery_charge || 0),
         total: Number(order.final_amount),

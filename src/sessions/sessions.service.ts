@@ -1,6 +1,7 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
+import { DistributedLockService } from '../redis/distributed-lock.service';
 import { Repository, IsNull, Raw } from 'typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { createHash } from 'crypto';
@@ -94,6 +95,7 @@ export class SessionsService {
     private readonly sessionRepo: Repository<UserSession>,
     private readonly hashingProvider: HashingProvider,
     private readonly configService: ConfigService,
+    @Optional() private readonly distributedLock?: DistributedLockService,
   ) {}
 
   // ═══════════════════════════════════════════════════════════════
@@ -581,15 +583,23 @@ export class SessionsService {
    */
   @Cron(CronExpression.EVERY_6_HOURS)
   async cleanupExpiredSessions(): Promise<void> {
-    const result = await this.sessionRepo
-      .createQueryBuilder()
-      .delete()
-      .from(UserSession)
-      .where('("revoked_at" IS NOT NULL OR "is_active" = false)')
-      .andWhere('"expires_at" < localtimestamp')
-      .execute();
-    if (result.affected && result.affected > 0) {
-      this.logger.log(`Cleaned up ${result.affected} expired/revoked sessions`);
+    const run = async () => {
+      const result = await this.sessionRepo
+        .createQueryBuilder()
+        .delete()
+        .from(UserSession)
+        .where('("revoked_at" IS NOT NULL OR "is_active" = false)')
+        .andWhere('"expires_at" < localtimestamp')
+        .execute();
+      if (result.affected && result.affected > 0) {
+        this.logger.log(`Cleaned up ${result.affected} expired/revoked sessions`);
+      }
+    };
+
+    if (this.distributedLock) {
+      await this.distributedLock.withLock('cron:sessions-cleanup', 5 * 60_000, run);
+      return;
     }
+    await run();
   }
 }

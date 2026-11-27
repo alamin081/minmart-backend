@@ -91,6 +91,42 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   // B7: WebSocket session sweep interval, 5–50 s (default 30 s).
   parseSweepIntervalMs(config.WS_SWEEP_INTERVAL_MS);
 
+  // Redis A & Redis B flags, ports, and DB indices.
+  for (const key of ['REDIS_ENABLED', 'REDIS_CACHE_ENABLED']) {
+    const v = config[key];
+    if (v !== undefined && v !== '' && v !== true && v !== false && v !== 'true' && v !== 'false') {
+      throw new Error(`Invalid ${key}: expected "true" or "false".`);
+    }
+  }
+  for (const key of ['REDIS_PORT', 'REDIS_CACHE_PORT']) {
+    const v = config[key];
+    if (v !== undefined && v !== '') {
+      const port = /^\d+$/.test(String(v).trim()) ? Number(String(v).trim()) : NaN;
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new Error(`Invalid ${key}: expected an integer between 1 and 65535.`);
+      }
+    }
+  }
+  for (const key of ['REDIS_DB', 'REDIS_CACHE_DB']) {
+    const v = config[key];
+    if (v !== undefined && v !== '') {
+      const db = /^\d+$/.test(String(v).trim()) ? Number(String(v).trim()) : NaN;
+      if (!Number.isInteger(db) || db < 0 || db > 15) {
+        throw new Error(`Invalid ${key}: expected an integer between 0 and 15.`);
+      }
+    }
+  }
+  if (nodeEnv === 'production') {
+    const redisOn = config.REDIS_ENABLED === true || config.REDIS_ENABLED === 'true';
+    const cacheOn = config.REDIS_CACHE_ENABLED === true || config.REDIS_CACHE_ENABLED === 'true';
+    if (redisOn && !String(config.REDIS_PASSWORD ?? '').trim()) {
+      throw new Error('REDIS_PASSWORD is required in production when REDIS_ENABLED=true.');
+    }
+    if (cacheOn && !String(config.REDIS_CACHE_PASSWORD || config.REDIS_PASSWORD || '').trim()) {
+      throw new Error('REDIS_CACHE_PASSWORD (or REDIS_PASSWORD) is required in production when REDIS_CACHE_ENABLED=true.');
+    }
+  }
+
   // Validate required database config
   const requiredVars = ['DB_HOST', 'DB_USERNAME', 'DB_PASSWORD', 'DB_DATABASE'];
   for (const varName of requiredVars) {

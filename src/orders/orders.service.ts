@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  ConflictException,
   Logger,
 } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -32,6 +33,25 @@ import {
 } from '../common/helpers/timezone.helper';
 
 import { CouponsService } from '../coupons/coupons.service';
+import { normalizeAndValidateIdempotencyKey } from '../common/idempotency/idempotency.service';
+
+function isIdempotencyUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as {
+    code?: string;
+    constraint?: string;
+    detail?: string;
+    driverError?: { code?: string; constraint?: string; detail?: string };
+  };
+  const code = err.code ?? err.driverError?.code;
+  if (code !== '23505') return false;
+  const constraint = err.constraint ?? err.driverError?.constraint ?? '';
+  const detail = err.detail ?? err.driverError?.detail ?? '';
+  return (
+    constraint === 'UQ_orders_user_idempotency_key' ||
+    detail.includes('idempotency_key')
+  );
+}
 
 @Injectable()
 export class OrdersService {
@@ -60,7 +80,25 @@ export class OrdersService {
    * Create a new order with COMPLETE snapshot capture.
    * Every field needed for invoices/display is captured at order time.
    */
-  async create(userId: number, dto: CreateOrderDto): Promise<Order> {
+  async create(userId: number, dto: CreateOrderDto, rawIdempotencyKey?: string): Promise<Order> {
+    const idempotencyKey = normalizeAndValidateIdempotencyKey(rawIdempotencyKey);
+
+    // Durable PostgreSQL idempotency backstop: if Redis A restarted or was
+    // unavailable, return the already-created order for (user_id, idempotency_key)
+    // before reserving stock or opening a new write transaction.
+    if (idempotencyKey) {
+      const existingOrder = await this.orderRepo.findOne({
+        where: { user: { id: userId }, idempotency_key: idempotencyKey },
+        relations: ['items'],
+      });
+      if (existingOrder) {
+        this.logger.log(
+          `Idempotency DB backstop hit for user ${userId}: returning existing order ${existingOrder.order_number}`,
+        );
+        return existingOrder;
+      }
+    }
+
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
@@ -69,7 +107,6 @@ export class OrdersService {
 
     try {
       let totalAmount = 0;
-      let totalDiscount = 0;
       let totalTax = 0;
       const orderItems: Partial<OrderItem>[] = [];
 
@@ -95,9 +132,11 @@ export class OrdersService {
         }
 
         // ── Capture complete snapshot ──
+        // Note: variant.price IS already the effective selling price.
+        // snapshot.discount_applied records informational MRP savings (compare_at_price - price)
+        // on order_items only; it must NOT be subtracted again from totalAmount.
         const snapshot = this.captureItemSnapshot(product, variant, item.quantity);
         totalAmount += snapshot.total_price || 0;
-        totalDiscount += snapshot.discount_applied || 0;
         totalTax += snapshot.tax_amount || 0;
 
         orderItems.push({
@@ -117,29 +156,34 @@ export class OrdersService {
         reservedStockItems.push({ variantId: item.variant_id, quantity: item.quantity });
       }
 
-      // Calculate coupon discount if applicable
+      // Calculate coupon discount against the selling-price subtotal (totalAmount)
       let couponDiscount = 0;
       if (dto.coupon_code) {
-        const subtotal = totalAmount - totalDiscount;
         const validation = await this.couponsService.validate(userId, {
           code: dto.coupon_code,
-          order_amount: subtotal,
+          order_amount: totalAmount,
         });
         if (validation && validation.valid) {
-          couponDiscount = validation.discount_amount;
+          couponDiscount = Math.min(Number(validation.discount_amount || 0), totalAmount);
         }
       }
 
       const deliveryCharge = 0;
-      const finalAmount = totalAmount - totalDiscount - couponDiscount + totalTax + deliveryCharge;
+      const finalAmount = Math.max(
+        0,
+        Math.round((totalAmount - couponDiscount + totalTax + deliveryCharge) * 100) / 100,
+      );
       const orderNumber = this.generateOrderNumber();
 
       const orderData = queryRunner.manager.create(Order, {
         order_number: orderNumber,
         user: { id: userId },
         status: OrderStatus.PENDING,
-        total_amount: totalAmount,
-        discount_amount: totalDiscount + couponDiscount,
+        total_amount: Math.round(totalAmount * 100) / 100,
+        // orders.discount_amount stores the actual order-level deduction (couponDiscount)
+        // so total_amount - discount_amount + delivery_charge (+ tax) === final_amount.
+        // Informational MRP savings remain on order_items.discount_applied & compare_at_price.
+        discount_amount: Math.round(couponDiscount * 100) / 100,
         delivery_charge: deliveryCharge,
         final_amount: finalAmount,
         shipping_address: dto.shipping_address,
@@ -147,6 +191,7 @@ export class OrdersService {
         shipping_email: dto.shipping_email,
         payment_method: dto.payment_method || 'COD',
         coupon_code: dto.coupon_code,
+        idempotency_key: idempotencyKey,
         notes: dto.notes,
         items: orderItems as OrderItem[],
       });
@@ -193,6 +238,23 @@ export class OrdersService {
           this.logger.error(`Failed to compensate stock for variant ${item.variantId}: ${compensationError.message}`);
         }
       }
+
+      // Concurrent race fallback when Redis A is unavailable: PostgreSQL partial
+      // unique index UQ_orders_user_idempotency_key blocks the duplicate insert.
+      if (idempotencyKey && isIdempotencyUniqueViolation(error)) {
+        const existingOrder = await this.orderRepo.findOne({
+          where: { user: { id: userId }, idempotency_key: idempotencyKey },
+          relations: ['items'],
+        });
+        if (existingOrder) {
+          this.logger.warn(
+            `Recovered from concurrent idempotency race for user ${userId}: returning order ${existingOrder.order_number}`,
+          );
+          return existingOrder;
+        }
+        throw new ConflictException('Duplicate order request detected for this Idempotency-Key');
+      }
+
       throw error;
     } finally {
       await queryRunner.release();
@@ -209,7 +271,7 @@ export class OrdersService {
   ): Promise<Order> {
     const order = await this.orderRepo.findOne({
       where: { id: orderId },
-      relations: ['items'],
+      relations: ['items', 'items.variant'],
     });
 
     if (!order) {
@@ -232,12 +294,29 @@ export class OrdersService {
     if (dto.status === OrderStatus.DELIVERED) {
       for (const item of order.items) {
         if (item.variant?.id) {
-          await this.inventoryService.confirmVariantStock({
-            variantId: item.variant.id,
-            quantity: item.quantity,
-            referenceType: 'order',
-            referenceId: order.id,
-          });
+          await this.inventoryService.confirmVariantStock(
+            {
+              variantId: item.variant.id,
+              quantity: item.quantity,
+              referenceType: 'order',
+              referenceId: order.id,
+            },
+            changedBy,
+          );
+        }
+      }
+    } else if (dto.status === OrderStatus.CANCELLED) {
+      for (const item of order.items) {
+        if (item.variant?.id) {
+          await this.inventoryService.releaseVariantStock(
+            {
+              variantId: item.variant.id,
+              quantity: item.quantity,
+              referenceType: 'order',
+              referenceId: order.id,
+            },
+            changedBy,
+          );
         }
       }
     }
@@ -291,7 +370,7 @@ export class OrdersService {
     try {
       const order = await queryRunner.manager.findOne(Order, {
         where: { id: orderId },
-        relations: ['items', 'user'],
+        relations: ['items', 'items.variant', 'user'],
       });
 
       if (!order) {
@@ -321,12 +400,15 @@ export class OrdersService {
 
       for (const item of order.items) {
         if (item.variant?.id) {
-          await this.inventoryService.releaseVariantStock({
-            variantId: item.variant.id,
-            quantity: item.quantity,
-            referenceType: 'order',
-            referenceId: order.id,
-          });
+          await this.inventoryService.releaseVariantStock(
+            {
+              variantId: item.variant.id,
+              quantity: item.quantity,
+              referenceType: 'order',
+              referenceId: order.id,
+            },
+            requester.sub,
+          );
           stockReleasedItems.push({ variantId: item.variant.id, quantity: item.quantity });
         }
       }

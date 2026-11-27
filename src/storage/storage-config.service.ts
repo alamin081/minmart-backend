@@ -103,9 +103,10 @@ export class StorageConfigService {
 
   /**
    * EventEmitter2 listener — matches the project's existing event pattern.
-   * Triggered when admin updates storage config via the API.
+   * Also handles cross-instance invalidation relayed via Redis Pub/Sub.
    */
   @OnEvent('storage.config_changed')
+  @OnEvent('storage.config_changed.remote')
   handleConfigChanged() {
     this.invalidateCache();
   }

@@ -1,10 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Notification } from './entities/notification.entity';
 import { EmailService } from '../email/email.service';
 import { OrdersService } from '../orders/orders.service';
+import { QueuesService } from '../queues/queues.service';
 
 @Injectable()
 export class NotificationsService {
@@ -15,7 +16,44 @@ export class NotificationsService {
     private readonly notificationRepo: Repository<Notification>,
     private readonly ordersService: OrdersService,
     private readonly emailService: EmailService,
+    @Optional() private readonly queuesService?: QueuesService,
   ) {}
+
+  private async enqueueOrCreateNotification(
+    userId: number,
+    type: string,
+    title: string,
+    message: string,
+    data?: Record<string, unknown>,
+  ): Promise<void> {
+    if (this.queuesService?.enabled) {
+      const queued = await this.queuesService.enqueueNotification({
+        userId,
+        type,
+        title,
+        message,
+        data,
+      });
+
+      // Feature-gated push dispatch hook (only fires when PUSH_PROVIDER is configured)
+      if (process.env.PUSH_PROVIDER) {
+        const channel =
+          type === 'delivery' || type === 'security' || type === 'promo' ? type : 'order';
+        void this.queuesService
+          .enqueuePushNotification({
+            userId,
+            title,
+            body: message,
+            data,
+            channel,
+          })
+          .catch(() => undefined);
+      }
+
+      if (queued) return;
+    }
+    await this.createNotification(userId, type, title, message, data);
+  }
 
   // ─── Event Listeners ──────────────────────────────────────────
 
@@ -29,7 +67,7 @@ export class NotificationsService {
     try {
       this.logger.log(`[Event] order.created: ${payload.orderNumber}`);
 
-      await this.createNotification(
+      await this.enqueueOrCreateNotification(
         payload.userId,
         'order',
         'Order Placed Successfully',
@@ -54,7 +92,7 @@ export class NotificationsService {
       const order = await this.ordersService.findOne(payload.orderId);
 
       if (order && order.user) {
-        await this.createNotification(
+        await this.enqueueOrCreateNotification(
           order.user.id,
           'payment',
           'Payment Successful',
@@ -82,7 +120,7 @@ export class NotificationsService {
       const order = await this.ordersService.findOne(payload.orderId);
 
       if (order && order.user) {
-        await this.createNotification(
+        await this.enqueueOrCreateNotification(
           order.user.id,
           'order',
           'Order Status Updated',
@@ -104,7 +142,7 @@ export class NotificationsService {
     try {
       this.logger.log(`[Event] delivery.assigned: delivery ${payload.deliveryId} to agent ${payload.agentId}`);
 
-      await this.createNotification(
+      await this.enqueueOrCreateNotification(
         payload.agentId,
         'delivery',
         'New Delivery Assignment',
@@ -129,15 +167,42 @@ export class NotificationsService {
     }
   }
 
+  @OnEvent('order.cancelled')
+  async handleOrderCancelled(payload: {
+    orderId: number;
+    orderNumber: string;
+  }) {
+    try {
+      this.logger.log(`[Event] order.cancelled: ${payload.orderNumber}`);
+      const order = await this.ordersService.findOne(payload.orderId);
+      if (order && order.user) {
+        await this.enqueueOrCreateNotification(
+          order.user.id,
+          'order',
+          'Order Cancelled',
+          `Your order #${payload.orderNumber} has been cancelled.`,
+          payload,
+        );
+      }
+    } catch (e) {
+      this.logger.error(`Failed to handle order.cancelled event: ${e.message}`, e.stack);
+    }
+  }
+
   @OnEvent('inventory.low_stock')
   async handleLowStock(payload: {
-    productId: number;
+    variantId?: number;
+    productId?: number;
+    warehouseId?: number;
     currentStock: number;
     threshold: number;
   }) {
     try {
+      const target = payload.variantId
+        ? `Variant ${payload.variantId}`
+        : `Product ${payload.productId ?? 'unknown'}`;
       this.logger.warn(
-        `[Event] inventory.low_stock: Product ${payload.productId} has ${payload.currentStock} units (threshold: ${payload.threshold})`,
+        `[Event] inventory.low_stock: ${target} has ${payload.currentStock} units (threshold: ${payload.threshold})`,
       );
       // In production, notify all admins
     } catch (e) {

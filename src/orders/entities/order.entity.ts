@@ -17,6 +17,10 @@ import { OrderStatus } from '../../common/enums/order-status.enum';
 import { Payment } from '../../payments/entities/payment.entity';
 
 @Entity('orders')
+@Index('UQ_orders_user_idempotency_key', ['user', 'idempotency_key'], {
+  unique: true,
+  where: '"idempotency_key" IS NOT NULL',
+})
 export class Order {
   @PrimaryGeneratedColumn()
   id: number;
@@ -64,6 +68,10 @@ export class Order {
   // Coupon
   @Column({ type: 'varchar', length: 50, nullable: true })
   coupon_code: string;
+
+  // Idempotency key (PostgreSQL durable backstop paired with migration 1725600000000)
+  @Column({ type: 'varchar', length: 128, nullable: true })
+  idempotency_key: string | null;
 
   // Notes
   @Column({ type: 'text', nullable: true })

@@ -58,6 +58,7 @@ import { ProductDisplayModule } from './product-display/product-display.module';
 import { StorageModule } from './storage/storage.module';
 import { SessionsModule } from './sessions/sessions.module';
 import { RedisModule } from './redis/redis.module';
+import { QueuesModule } from './queues/queues.module';
 import { REDIS_CLIENT } from './redis/redis.constants';
 import { getThrottlerConfig } from './config/throttler.config';
 
@@ -71,6 +72,9 @@ import { getThrottlerConfig } from './config/throttler.config';
 
     // ─── Redis (shared client; off unless REDIS_ENABLED=true) ──
     RedisModule,
+
+    // ─── BullMQ Background Queues (off unless REDIS_ENABLED=true) ──
+    QueuesModule.forRoot(),
 
     // ─── Event Emitter ────────────────────────────────────────
     EventEmitterModule.forRoot(),

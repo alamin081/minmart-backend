@@ -1,16 +1,24 @@
 import { Global, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { REDIS_CLIENT } from './redis.constants';
-import { createRedisClient } from './redis.client';
+import { REDIS_CACHE_CLIENT, REDIS_CLIENT } from './redis.constants';
+import { createRedisCacheClient, createRedisClient } from './redis.client';
 import { RedisService } from './redis.service';
+import { RedisCacheService } from './redis-cache.service';
+import { CacheInvalidationService } from './cache-invalidation.service';
+import { DistributedLockService } from './distributed-lock.service';
+import { IdempotencyService } from '../common/idempotency/idempotency.service';
 
 /**
- * One shared ioredis client for the whole application (B1.5).
+ * Shared Redis infrastructure (Global):
  *
- * Global so any module can inject RedisService without importing this
- * one. With REDIS_ENABLED unset or false the client is null and every
- * consumer runs on its in-memory fallback — which is also how every
- * test suite runs, so none of them needs a Redis server.
+ * - Redis A (`REDIS_CLIENT` + `RedisService`): Security & Coordination (`noeviction`, AOF).
+ *   Powers token blacklist, rate limiting, login delay/gate, new-device markers, Pub/Sub.
+ * - Redis B (`REDIS_CACHE_CLIENT` + `RedisCacheService`): Application Cache (`allkeys-lru`, no AOF).
+ *   Powers shared Web & Mobile catalog/homepage cache with fail-open fallback to PostgreSQL.
+ * - `CacheInvalidationService`: EventEmitter2 + Redis Pub/Sub invalidation coordinator.
+ *
+ * When REDIS_ENABLED / REDIS_CACHE_ENABLED are unset or false (including in unit/e2e tests),
+ * clients are `null` and every consumer runs on its in-memory or PostgreSQL fallback.
  */
 @Global()
 @Module({
@@ -20,10 +28,24 @@ import { RedisService } from './redis.service';
       inject: [ConfigService],
       useFactory: (config: ConfigService) => createRedisClient(config),
     },
+    {
+      provide: REDIS_CACHE_CLIENT,
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => createRedisCacheClient(config),
+    },
     RedisService,
+    RedisCacheService,
+    CacheInvalidationService,
+    DistributedLockService,
+    IdempotencyService,
   ],
-  // REDIS_CLIENT is exported for the throttler storage, which needs the
-  // raw client; everything else goes through RedisService.
-  exports: [RedisService, REDIS_CLIENT],
+  exports: [
+    RedisService,
+    REDIS_CLIENT,
+    RedisCacheService,
+    REDIS_CACHE_CLIENT,
+    DistributedLockService,
+    IdempotencyService,
+  ],
 })
 export class RedisModule {}

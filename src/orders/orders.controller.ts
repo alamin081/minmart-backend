@@ -1,10 +1,11 @@
 import {
   Controller, Get, Post, Patch, Body, Param,
-  Query, ParseIntPipe, UseGuards,
+  Query, ParseIntPipe, UseGuards, Headers, Optional,
 } from '@nestjs/common';
-import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam, ApiQuery, ApiBody } from '@nestjs/swagger';
+import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam, ApiQuery, ApiBody, ApiHeader } from '@nestjs/swagger';
 import { OrdersService } from './orders.service';
 import { InvoiceService } from './invoice.service';
+import { IdempotencyService } from '../common/idempotency/idempotency.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
 import { OrderQueryDto } from './dto/order-query.dto';
@@ -24,16 +25,36 @@ export class OrdersController {
   constructor(
     private readonly ordersService: OrdersService,
     private readonly invoiceService: InvoiceService,
+    @Optional() private readonly idempotencyService?: IdempotencyService,
   ) {}
 
   @Post()
   @ApiOperation({ summary: 'Create a new order' })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description:
+      'Optional client-generated unique key (8-128 chars) to prevent duplicate orders on retry. Reusing the same key with a different payload returns 409.',
+  })
   @ApiStandardErrors()
   create(
     @CurrentUser('sub') userId: number,
     @Body() dto: CreateOrderDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.ordersService.create(userId, dto);
+    if (this.idempotencyService && idempotencyKey) {
+      return this.idempotencyService.execute(
+        {
+          scope: 'orders:create',
+          actorId: userId,
+          key: idempotencyKey,
+          payload: dto,
+          ttlSeconds: 24 * 60 * 60,
+        },
+        () => this.ordersService.create(userId, dto, idempotencyKey),
+      );
+    }
+    return this.ordersService.create(userId, dto, idempotencyKey);
   }
 
   @Get()

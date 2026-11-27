@@ -1,44 +1,93 @@
 /**
  * ============================================================
- * The one ioredis client
+ * Redis clients — Redis A (Security) & Redis B (Application Cache)
  * ============================================================
  *
  * Redis here is an accelerator, never the source of truth: PostgreSQL
- * holds session revocation, and every consumer of this client falls
- * back when it is absent. The settings below exist so that "absent"
- * is fast and harmless:
+ * holds sessions, catalog, orders, inventory, and payments, and every
+ * consumer falls back safely when Redis is absent.
  *
- *   enableOfflineQueue: false  — while disconnected a command fails at
- *                                once instead of queueing behind the
- *                                reconnect, so no request waits on Redis.
- *   maxRetriesPerRequest: 1    — one retry, not ioredis's default 20.
- *   commandTimeout / connectTimeout = REDIS_TIMEOUT_MS
- *   retryStrategy              — keep reconnecting in the background,
- *                                backing off to 5 s, forever; when Redis
- *                                returns, the client resumes by itself.
- *   'error' listener           — mandatory: an EventEmitter 'error' with
- *                                no listener crashes the Node process.
+ * Two isolated instances:
+ *   Redis A (REDIS_CLIENT)       — Security & Coordination (`noeviction`, AOF):
+ *                                  token blacklist, rate limits, login delay/gate,
+ *                                  new-device markers, Pub/Sub, future locks/BullMQ.
+ *   Redis B (REDIS_CACHE_CLIENT) — Application Cache (`allkeys-lru`, no AOF):
+ *                                  shared Web & Mobile catalog/homepage cache.
  *
- * Nothing logged here contains the password or any key.
+ * Nothing logged here contains passwords or raw keys.
  */
 
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
-import { REDIS_KEY_PREFIX, REDIS_TIMEOUT_MS } from './redis.constants';
+import {
+  REDIS_CACHE_TIMEOUT_MS,
+  REDIS_KEY_PREFIX,
+  REDIS_TIMEOUT_MS,
+} from './redis.constants';
 
 /** Repeated connection errors are logged at most once per this window. */
 const ERROR_LOG_INTERVAL_MS = 30_000;
 
-export function isRedisEnabled(config: ConfigService): boolean {
-  const raw = config.get<string | boolean>('REDIS_ENABLED');
+function isTruthyFlag(raw: unknown): boolean {
   return raw === true || raw === 'true';
 }
 
+export function isRedisEnabled(config: ConfigService): boolean {
+  return isTruthyFlag(config.get<string | boolean>('REDIS_ENABLED'));
+}
+
+export function isRedisCacheEnabled(config: ConfigService): boolean {
+  return isTruthyFlag(config.get<string | boolean>('REDIS_CACHE_ENABLED'));
+}
+
+interface RedisClientParams {
+  host: string;
+  port: number;
+  password?: string;
+  db: number;
+  timeoutMs: number;
+  label: string;
+}
+
+function buildRedisClient(params: RedisClientParams, logger: Logger): Redis {
+  const client = new Redis({
+    host: params.host,
+    port: params.port,
+    password: params.password || undefined,
+    db: params.db,
+    keyPrefix: REDIS_KEY_PREFIX,
+    lazyConnect: true,
+    enableOfflineQueue: false,
+    maxRetriesPerRequest: 1,
+    commandTimeout: params.timeoutMs,
+    connectTimeout: params.timeoutMs,
+    retryStrategy: (attempt: number) => Math.min(attempt * 200, 5_000),
+  });
+
+  let lastErrorLogAt = 0;
+  client.on('error', (err: Error) => {
+    const now = Date.now();
+    if (now - lastErrorLogAt >= ERROR_LOG_INTERVAL_MS) {
+      lastErrorLogAt = now;
+      logger.warn(`${params.label} unavailable — falling back (${err.name}: ${err.message})`);
+    }
+  });
+  client.on('ready', () => {
+    lastErrorLogAt = 0;
+    logger.log(`${params.label} connected`);
+  });
+
+  // lazyConnect + explicit connect() so a failed first attempt is a
+  // handled rejection; retryStrategy keeps trying after it.
+  client.connect().catch(() => undefined);
+
+  return client;
+}
+
 /**
- * Build the client, or return null when REDIS_ENABLED is not "true".
- * Never throws and never blocks startup: the first connection attempt
- * runs in the background.
+ * Build Redis A (Security & Coordination), or return null when REDIS_ENABLED is not "true".
+ * Never throws and never blocks startup.
  */
 export function createRedisClient(
   config: ConfigService,
@@ -49,36 +98,45 @@ export function createRedisClient(
     return null;
   }
 
-  const client = new Redis({
-    host: config.get<string>('REDIS_HOST') || '127.0.0.1',
-    port: Number(config.get<string | number>('REDIS_PORT') ?? 6379),
-    password: config.get<string>('REDIS_PASSWORD') || undefined,
-    db: Number(config.get<string | number>('REDIS_DB') ?? 0),
-    keyPrefix: REDIS_KEY_PREFIX,
-    lazyConnect: true,
-    enableOfflineQueue: false,
-    maxRetriesPerRequest: 1,
-    commandTimeout: REDIS_TIMEOUT_MS,
-    connectTimeout: REDIS_TIMEOUT_MS,
-    retryStrategy: (attempt: number) => Math.min(attempt * 200, 5_000),
-  });
+  return buildRedisClient(
+    {
+      host: config.get<string>('REDIS_HOST') || '127.0.0.1',
+      port: Number(config.get<string | number>('REDIS_PORT') ?? 6379),
+      password: config.get<string>('REDIS_PASSWORD') || undefined,
+      db: Number(config.get<string | number>('REDIS_DB') ?? 0),
+      timeoutMs: REDIS_TIMEOUT_MS,
+      label: 'Redis',
+    },
+    logger,
+  );
+}
 
-  let lastErrorLogAt = 0;
-  client.on('error', (err: Error) => {
-    const now = Date.now();
-    if (now - lastErrorLogAt >= ERROR_LOG_INTERVAL_MS) {
-      lastErrorLogAt = now;
-      logger.warn(`Redis unavailable — falling back (${err.name}: ${err.message})`);
-    }
-  });
-  client.on('ready', () => {
-    lastErrorLogAt = 0;
-    logger.log('Redis connected');
-  });
+/**
+ * Build Redis B (Application Cache), or return null when REDIS_CACHE_ENABLED is not "true".
+ * Separate connection & policy (allkeys-lru, no AOF) so cache churn never impacts Redis A.
+ * Never throws and never blocks startup.
+ */
+export function createRedisCacheClient(
+  config: ConfigService,
+  logger: Logger = new Logger('RedisCache'),
+): Redis | null {
+  if (!isRedisCacheEnabled(config)) {
+    logger.log('Redis cache disabled (REDIS_CACHE_ENABLED is not "true"): PostgreSQL direct reads');
+    return null;
+  }
 
-  // lazyConnect + an explicit connect() so a failed first attempt is a
-  // handled rejection; retryStrategy keeps trying after it.
-  client.connect().catch(() => undefined);
-
-  return client;
+  return buildRedisClient(
+    {
+      host: config.get<string>('REDIS_CACHE_HOST') || '127.0.0.1',
+      port: Number(config.get<string | number>('REDIS_CACHE_PORT') ?? 6380),
+      password:
+        config.get<string>('REDIS_CACHE_PASSWORD') ||
+        config.get<string>('REDIS_PASSWORD') ||
+        undefined,
+      db: Number(config.get<string | number>('REDIS_CACHE_DB') ?? 0),
+      timeoutMs: REDIS_CACHE_TIMEOUT_MS,
+      label: 'RedisCache',
+    },
+    logger,
+  );
 }

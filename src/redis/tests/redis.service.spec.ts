@@ -94,4 +94,17 @@ describe('RedisService — enabled', () => {
     await new RedisService(c as never).onModuleDestroy();
     expect(c.disconnect).toHaveBeenCalled();
   });
+
+  it('ping() fast-fails when client status is not ready and times out boundedly on hang', async () => {
+    const disconnected = { ...client(), status: 'reconnecting' };
+    const svcDisconnected = new RedisService(disconnected as never);
+    await expect(svcDisconnected.ping()).resolves.toBe(false);
+    expect(disconnected.ping).not.toHaveBeenCalled();
+
+    const hanging = { ...client({ ping: jest.fn(() => new Promise(() => undefined)) }), status: 'ready' };
+    const svcHanging = new RedisService(hanging as never);
+    const start = Date.now();
+    await expect(svcHanging.ping()).resolves.toBe(false);
+    expect(Date.now() - start).toBeLessThan(1_000);
+  });
 });

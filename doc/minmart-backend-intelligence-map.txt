@@ -10,7 +10,7 @@ Generated: 2026-05-10 | Modules: 28 | Tables: 32 | REST APIs: ~120
 
   Tech Stack:
     Runtime     : Node.js + NestJS 11.x
-    ORM         : TypeORM 0.3.25 (synchronize: true in dev)
+    ORM         : TypeORM 0.3.25 (synchronize: true in dev) 
     Database    : PostgreSQL (database: MIN_MART)
     Auth        : JWT (access 15m + refresh 7d) via @nestjs/jwt 11
     Payment     : SSLCommerz (sslcommerz-lts)
