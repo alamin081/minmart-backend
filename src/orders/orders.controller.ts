@@ -51,10 +51,10 @@ export class OrdersController {
           payload: dto,
           ttlSeconds: 24 * 60 * 60,
         },
-        () => this.ordersService.create(userId, dto),
+        () => this.ordersService.create(userId, dto, idempotencyKey),
       );
     }
-    return this.ordersService.create(userId, dto);
+    return this.ordersService.create(userId, dto, idempotencyKey);
   }
 
   @Get()

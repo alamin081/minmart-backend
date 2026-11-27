@@ -55,6 +55,18 @@ export function stableJsonStringify(value: unknown): string {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJsonStringify(obj[k])}`).join(',')}}`;
 }
 
+export function normalizeAndValidateIdempotencyKey(rawKey?: string | null): string | null {
+  if (rawKey === undefined || rawKey === null) return null;
+  const trimmed = String(rawKey).trim();
+  if (!trimmed) return null;
+  if (!IDEMPOTENCY_KEY_RE.test(trimmed)) {
+    throw new BadRequestException(
+      'Invalid Idempotency-Key header: expected 8-128 characters (letters, digits, ., _, :, -)',
+    );
+  }
+  return trimmed;
+}
+
 export function hashIdempotencyPayload(payload: unknown): string {
   return createHash('sha256').update(stableJsonStringify(payload), 'utf8').digest('hex');
 }
@@ -83,15 +95,7 @@ export class IdempotencyService {
   constructor(@Inject(REDIS_CLIENT) private readonly client: Redis | null) {}
 
   private normalizeAndValidateKey(rawKey?: string | null): string | null {
-    if (rawKey === undefined || rawKey === null) return null;
-    const trimmed = String(rawKey).trim();
-    if (!trimmed) return null;
-    if (!IDEMPOTENCY_KEY_RE.test(trimmed)) {
-      throw new BadRequestException(
-        'Invalid Idempotency-Key header: expected 8-128 characters (letters, digits, ., _, :, -)',
-      );
-    }
-    return trimmed;
+    return normalizeAndValidateIdempotencyKey(rawKey);
   }
 
   private buildRedisKey(scope: string, actorId: number | string, key: string): string {
