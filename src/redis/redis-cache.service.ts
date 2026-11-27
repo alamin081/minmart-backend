@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import type Redis from 'ioredis';
-import { REDIS_CACHE_CLIENT, REDIS_KEY_PREFIX } from './redis.constants';
+import { REDIS_CACHE_CLIENT, REDIS_CACHE_TIMEOUT_MS, REDIS_KEY_PREFIX } from './redis.constants';
 
 /** Repeated cache failure warnings are logged at most once per this window. */
 const FAILURE_LOG_INTERVAL_MS = 30_000;
@@ -239,13 +239,25 @@ export class RedisCacheService implements OnModuleDestroy {
     return work;
   }
 
-  /** Health check probe for Redis B. */
+  /** Health check probe for Redis B. Bounded by REDIS_CACHE_TIMEOUT_MS; never hangs. */
   async ping(): Promise<boolean> {
     if (!this.client) return false;
+    if (typeof this.client.status === 'string' && this.client.status !== 'ready') {
+      return false;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return (await this.client.ping()) === 'PONG';
+      const pingPromise = this.client.ping();
+      pingPromise.catch(() => undefined);
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('RedisCache PING timed out')), REDIS_CACHE_TIMEOUT_MS);
+        if (typeof timer.unref === 'function') timer.unref();
+      });
+      return (await Promise.race([pingPromise, timeoutPromise])) === 'PONG';
     } catch {
       return false;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

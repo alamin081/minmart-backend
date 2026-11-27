@@ -28,8 +28,9 @@ function isQueueKnownDisconnected(queue: Queue): boolean {
   const raw = queue as unknown as {
     _client?: { status?: unknown };
     client?: { status?: unknown };
+    connection?: { _client?: { status?: unknown } };
   };
-  const candidate = raw._client ?? raw.client;
+  const candidate = raw._client ?? raw.connection?._client ?? raw.client;
   if (candidate && typeof candidate === 'object' && typeof candidate.status === 'string') {
     return candidate.status !== 'ready';
   }

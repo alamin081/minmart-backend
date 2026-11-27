@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import type Redis from 'ioredis';
-import { REDIS_CLIENT } from './redis.constants';
+import { REDIS_CLIENT, REDIS_TIMEOUT_MS } from './redis.constants';
 
 /** Repeated command failures are logged at most once per this window. */
 const FAILURE_LOG_INTERVAL_MS = 30_000;
@@ -50,13 +50,25 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
-  /** True when Redis answered PONG. */
+  /** True when Redis answered PONG within REDIS_TIMEOUT_MS. Never hangs on outage. */
   async ping(): Promise<boolean> {
     if (!this.client) return false;
+    if (typeof this.client.status === 'string' && this.client.status !== 'ready') {
+      return false;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return (await this.client.ping()) === 'PONG';
+      const pingPromise = this.client.ping();
+      pingPromise.catch(() => undefined);
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Redis PING timed out')), REDIS_TIMEOUT_MS);
+        if (typeof timer.unref === 'function') timer.unref();
+      });
+      return (await Promise.race([pingPromise, timeoutPromise])) === 'PONG';
     } catch {
       return false;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
