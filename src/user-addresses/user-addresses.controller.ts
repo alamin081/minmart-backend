@@ -2,6 +2,7 @@ import { Controller, Get, Post, Patch, Delete, Body, Param, ParseIntPipe } from 
 import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam } from '@nestjs/swagger';
 import { UserAddressesService } from './user-addresses.service';
 import { CreateUserAddressDto } from './dto/create-user-address.dto';
+import { UpdateUserAddressDto } from './dto/update-user-address.dto';
 import { ApiStandardErrors } from '../common/swagger';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 
@@ -32,7 +33,7 @@ export class UserAddressesController {
   update(
     @Param('id', ParseIntPipe) id: number,
     @CurrentUser('sub') userId: number,
-    @Body() dto: CreateUserAddressDto,
+    @Body() dto: UpdateUserAddressDto,
   ) {
     return this.service.update(id, userId, dto);
   }
