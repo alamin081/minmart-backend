@@ -15,6 +15,7 @@ import { OrderStatusHistory } from './entities/order-status-history.entity';
 import { Product } from '../products/entities/product.entity';
 import { ProductVariant } from '../products/entities/product-variant.entity';
 import { ProductImage } from '../product-images/entities/product-image.entity';
+import { UserAddress } from '../user-addresses/entities/user-address.entity';
 import { InventoryService } from '../inventory/inventory.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
@@ -34,6 +35,24 @@ import {
 
 import { CouponsService } from '../coupons/coupons.service';
 import { normalizeAndValidateIdempotencyKey } from '../common/idempotency/idempotency.service';
+
+const BD_MOBILE_PHONE_REGEX = /^(?:\+?88)?01[3-9]\d{8}$/;
+
+interface ResolvedShippingSnapshot {
+  shipping_address: string;
+  shipping_phone: string;
+  shipping_email?: string;
+}
+
+function appendUniquePart(parts: string[], candidate?: string | null): void {
+  const cleaned = candidate?.trim();
+  if (!cleaned) return;
+  const lower = cleaned.toLowerCase();
+  if (parts.some((existing) => existing.toLowerCase().includes(lower))) {
+    return;
+  }
+  parts.push(cleaned);
+}
 
 function isIdempotencyUniqueViolation(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
@@ -106,6 +125,15 @@ export class OrdersService {
     let reservedStockItems: { variantId: number; quantity: number }[] = [];
 
     try {
+      // 0. Resolve & validate delivery address snapshot before reserving stock.
+      // When address_id is provided, ownership is strictly verified against userId
+      // and the immutable text snapshot is captured on the order row.
+      const shipping = await this.resolveShippingSnapshot(
+        queryRunner.manager,
+        userId,
+        dto,
+      );
+
       let totalAmount = 0;
       let totalTax = 0;
       const orderItems: Partial<OrderItem>[] = [];
@@ -186,9 +214,9 @@ export class OrdersService {
         discount_amount: Math.round(couponDiscount * 100) / 100,
         delivery_charge: deliveryCharge,
         final_amount: finalAmount,
-        shipping_address: dto.shipping_address,
-        shipping_phone: dto.shipping_phone,
-        shipping_email: dto.shipping_email,
+        shipping_address: shipping.shipping_address,
+        shipping_phone: shipping.shipping_phone,
+        shipping_email: shipping.shipping_email,
         payment_method: dto.payment_method || 'COD',
         coupon_code: dto.coupon_code,
         idempotency_key: idempotencyKey,
@@ -646,6 +674,92 @@ export class OrdersService {
   }
 
   // ─── Private Helpers ──────────────────────────────────────────
+
+  /**
+   * Resolves and validates the immutable delivery address snapshot for an order.
+   *
+   * - If `dto.address_id` is supplied, loads that `UserAddress` strictly scoped
+   *   to the authenticated `userId` (non-owners receive 404, never 403) and
+   *   captures an immutable string snapshot so later profile/address edits never
+   *   mutate historical orders.
+   * - Otherwise validates and formats the customer-entered delivery fields.
+   */
+  private async resolveShippingSnapshot(
+    manager: ReturnType<DataSource['createQueryRunner']>['manager'],
+    userId: number,
+    dto: CreateOrderDto,
+  ): Promise<ResolvedShippingSnapshot> {
+    const shippingEmail = dto.shipping_email?.trim() || undefined;
+
+    if (dto.address_id !== undefined && dto.address_id !== null) {
+      const savedAddress = await manager.findOne(UserAddress, {
+        where: { id: dto.address_id, user: { id: userId } },
+      });
+
+      if (!savedAddress) {
+        this.logger.warn(
+          `Blocked order creation: user ${userId} referenced missing or non-owned address ${dto.address_id}`,
+        );
+        throw new NotFoundException('Delivery address not found');
+      }
+
+      const parts: string[] = [];
+      appendUniquePart(parts, savedAddress.full_name);
+      appendUniquePart(parts, savedAddress.address_line1);
+      appendUniquePart(parts, savedAddress.address_line2);
+      appendUniquePart(parts, savedAddress.area);
+      appendUniquePart(parts, savedAddress.city);
+      appendUniquePart(parts, savedAddress.postal_code);
+
+      if (parts.length === 0) {
+        appendUniquePart(parts, savedAddress.formatted_address);
+      }
+
+      const formattedAddress = parts.join(', ').slice(0, 500).trim();
+      if (formattedAddress.length < 5) {
+        throw new BadRequestException(
+          'Selected saved address is incomplete. Please update it or enter a full delivery address.',
+        );
+      }
+
+      const resolvedPhone = (dto.shipping_phone?.trim() || savedAddress.phone?.trim() || '');
+      if (!resolvedPhone || !BD_MOBILE_PHONE_REGEX.test(resolvedPhone)) {
+        throw new BadRequestException(
+          'A valid Bangladeshi contact phone number is required for delivery',
+        );
+      }
+
+      return {
+        shipping_address: formattedAddress,
+        shipping_phone: resolvedPhone,
+        shipping_email: shippingEmail,
+      };
+    }
+
+    const rawAddress = (dto.shipping_address ?? '').trim();
+    if (rawAddress.length < 5) {
+      throw new BadRequestException(
+        'Delivery address is required and must be at least 5 characters',
+      );
+    }
+
+    const resolvedPhone = (dto.shipping_phone ?? '').trim();
+    if (!resolvedPhone || !BD_MOBILE_PHONE_REGEX.test(resolvedPhone)) {
+      throw new BadRequestException('Must be a valid Bangladeshi phone number');
+    }
+
+    const parts: string[] = [];
+    appendUniquePart(parts, dto.shipping_name);
+    parts.push(rawAddress);
+    appendUniquePart(parts, dto.shipping_area);
+    appendUniquePart(parts, dto.shipping_city);
+
+    return {
+      shipping_address: parts.join(', ').slice(0, 500),
+      shipping_phone: resolvedPhone,
+      shipping_email: shippingEmail,
+    };
+  }
 
   /**
    * Captures a COMPLETE snapshot of a line item at order time.

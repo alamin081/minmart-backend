@@ -9,6 +9,7 @@ import { OrderStatusHistory } from './entities/order-status-history.entity';
 import { Product } from '../products/entities/product.entity';
 import { ProductVariant } from '../products/entities/product-variant.entity';
 import { ProductImage } from '../product-images/entities/product-image.entity';
+import { UserAddress } from '../user-addresses/entities/user-address.entity';
 import { InventoryModule } from '../inventory/inventory.module';
 import { CouponsModule } from '../coupons/coupons.module';
 
@@ -21,6 +22,7 @@ import { CouponsModule } from '../coupons/coupons.module';
       Product,
       ProductVariant,
       ProductImage,
+      UserAddress,
     ]),
     InventoryModule,
     CouponsModule,
